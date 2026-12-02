@@ -41,7 +41,7 @@
     </div>
     <div class="gap radio"><div class="arrow accent"><span class="lbl">5G NR · band n40</span><span class="lbl below">2350 MHz · 20 MHz TDD</span></div></div>
     <div class="boxed">
-    <div class="bl">One PC · Core i5-6260U · 2 cores / 4 threads · 15 GiB · Intel iGPU</div>
+    <div class="bl">One PC · HP ProDesk 405 G8 · Ryzen 3 5300GE · 4 cores / 8 threads · 14 GiB · Radeon iGPU</div>
     <div class="node accent">
       <div class="t">LimeSDR Mini</div>
       <div class="d">Software-defined radio front end</div>
@@ -51,7 +51,7 @@
     <div class="node">
       <div class="t">OCUDU gNB</div>
       <div class="d">5G base station in software</div>
-      <div class="m">30 kHz SCS<br>CPUs 0–1</div>
+      <div class="m">30 kHz SCS<br>CPUs 0–3</div>
     </div>
     <div class="gap"><div class="arrow"><span class="lbl">NGAP<br>GTP-U</span></div></div>
     <div class="node">
@@ -62,8 +62,8 @@
     <div class="gap"><div class="arrow"><span class="lbl">ogstun<br>10.45.0.0/16</span></div></div>
     <div class="node dark">
       <div class="t">Services</div>
-      <div class="d">Production, intercom &amp; monitoring</div>
-      <div class="m">CPUs 2–3</div>
+      <div class="d">Production, crew, intercom &amp; monitoring</div>
+      <div class="m">CPUs 4–7</div>
     </div>
     </div>
   </div>
@@ -93,21 +93,21 @@
       <div class="section-label">On the same box</div>
       <ul>
         <li>Open Live <span>· vision mixing, guests</span></li>
-        <li>Open Intercom <span>· talkback + radio line</span></li>
+        <li>Crew <span>· one-form shows, personal pages</span></li>
+        <li>Open Intercom <span>· talkback, radio, talk bridge</span></li>
         <li>Grafana · ntopng · OpenWebRX+</li>
-        <li>Caddy + Authelia <span>· one login, HTTPS</span></li>
-        <li>Tailscale <span>· reachable from anywhere</span></li>
+        <li>Caddy + Authelia <span>· Tailscale · CF Tunnel</span></li>
       </ul>
     </div>
   </div>
 
   <div class="stats">
-    <div class="stat"><span class="n">23</span><span class="l">containers</span></div>
+    <div class="stat"><span class="n">25</span><span class="l">containers</span></div>
     <div class="stat"><span class="n">2</span><span class="l">radios</span></div>
     <div class="stat"><span class="n">1</span><span class="l">login</span></div>
-    <div class="stat"><span class="n">3</span><span class="l">ways in <i style="font-style:normal;font-family:var(--mono);font-size:16px;color:var(--faint)">(LAN · IP · tailnet, same ports)</i></span></div>
+    <div class="stat"><span class="n">4</span><span class="l">ways in <i style="font-style:normal;font-family:var(--mono);font-size:16px;color:var(--faint)">(LAN · IP · tailnet · tunnel for crew)</i></span></div>
     <div class="stat zero"><span class="n">0</span><span class="l">SIM cards so far <i>(on order)</i></span></div>
   </div>
 
-  <div class="footer"><span><b>Obcell</b> · private 4G/5G cell + remote production</span><span>November 2026</span></div>
+  <div class="footer"><span><b>Obcell</b> · private 4G/5G cell + remote production</span><span>December 2026</span></div>
 </div></body></html>

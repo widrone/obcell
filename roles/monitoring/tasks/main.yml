@@ -57,7 +57,7 @@
     - {src: prometheus/prometheus.yml.j2, dest: prometheus/prometheus.yml}
   loop_control:
     label: "{{ item.dest }}"
-  notify: Reload prometheus
+  notify: [Reload prometheus, Restart homepage]
 
 - name: Alert rules
   ansible.builtin.template:

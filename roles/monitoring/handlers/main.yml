@@ -7,3 +7,7 @@
     url: http://127.0.0.1:9115/-/reload
     method: POST
   failed_when: false
+# Homepage reads settings.yaml (layout, group order) and new image files only when it starts.
+- name: Restart homepage
+  ansible.builtin.command: docker restart monitoring-homepage-1
+  changed_when: true
