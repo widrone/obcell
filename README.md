@@ -42,10 +42,11 @@ without changing anything.
 |---|---|
 | 22.04 LTS (jammy) | **Tested.** The reference Obcell runs it; a full fresh install passes in a test container |
 | 24.04 LTS (noble) | **Tested in containers.** Fresh install, re-run, health check, virtual cell and phone all pass ([details](docs/ubuntu-releases.md)) |
-| 26.04 LTS (resolute) | **Tested in containers.** As 24.04; MongoDB is installed from its 24.04 repo ([details](docs/ubuntu-releases.md)) |
+| 26.04 LTS (resolute) | **Tested on hardware.** The dev box (HP ProDesk 405 G8, LimeSDR Mini) runs the full Obcell on it; containers pass as on 24.04. Needs the `linux-oem-26.04b` kernel (7.3) for MongoDB 8.0 ([details](docs/ubuntu-releases.md)) |
 
-"In containers" means with the virtual ZeroMQ radio: no real Obcell runs 24.04 or 26.04 yet, so
-their SDR drivers haven't been tried with hardware.
+"In containers" means with the virtual ZeroMQ radio: no real Obcell runs 24.04 yet, so its SDR
+drivers haven't been tried with hardware. On 26.04 the stock kernels (7.0.x) fall in a range MongoDB
+8.0 refuses to start on; install `linux-oem-26.04b` first ([task 016](docs/tasks/016-mongodb-kernel-2604.md)).
 
 ## Install an Obcell box
 

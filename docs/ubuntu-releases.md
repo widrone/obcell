@@ -6,10 +6,12 @@
 |---|---|---|---|
 | 22.04 LTS jammy | 3.10 | 2.17 | **Tested**: the reference Obcell runs it; LXD fresh install, idempotent re-run, verify and gNB NG Setup all pass (2026-11-20) |
 | 24.04 LTS noble | 3.12 | 2.20 | **Tested in containers**: LXD fresh install, idempotent re-run, verify, gNB NG Setup and UE end to end all pass (2026-11-22, bd3c1f5; [task 003](tasks/003-ubuntu-2404.md)) |
-| 26.04 LTS resolute | 3.14 | 2.20 | **Tested in containers**: the same, with MongoDB from its noble repo (2026-11-22, bd3c1f5; [task 004](tasks/004-ubuntu-2604.md)) |
+| 26.04 LTS resolute | 3.14 | 2.20 | **Tested on hardware**: the dev box `obcell` (HP ProDesk 405 G8, Ryzen 3 5300GE, LimeSDR Mini, kernel `linux-oem-26.04b` 7.3) runs the full Obcell, incl. Open Live, crew and the tunnel (2026-12). LXD as 24.04, with MongoDB from its noble repo (2026-11-22, bd3c1f5; [task 004](tasks/004-ubuntu-2604.md)) |
 
-"In containers": ZeroMQ virtual radio only. No real Obcell runs 24.04 or 26.04 yet, so the SDR
-drivers there (LimeSuite and UHD from the Ubuntu archive) are untested with hardware. 22.04 was
+"In containers": ZeroMQ virtual radio only. No real Obcell runs 24.04 yet, so its SDR drivers
+(LimeSuite and UHD from the Ubuntu archive) are untested with hardware. On 26.04 the LimeSDR Mini
+works with the archive's LimeSuite; UHD (USRP) is still untried. MongoDB 8.0 refuses 26.04's stock
+7.0.x kernels: use `linux-oem-26.04b` ([task 016](tasks/016-mongodb-kernel-2604.md)). 22.04 was
 re-checked from scratch at the same commit.
 
 The list the playbook accepts is `obcell_supported_releases` in `group_vars/all/main.yml`.
