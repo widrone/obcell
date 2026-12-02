@@ -38,7 +38,7 @@
     mode: "0644"
   notify: Restart crew
 
-# Holds the OwnTracks post URL, whose last part is the secret token.
+# Holds the OwnTracks post URL (its last part is a secret token) and the Intercom manager API key.
 - name: Config
   ansible.builtin.template:
     src: config.json.j2

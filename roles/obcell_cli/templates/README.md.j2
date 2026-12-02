@@ -53,6 +53,9 @@ One Authelia login covers everything except Intercom guests.
 | Radio into Intercom (OpenWebRX → WHIP) | `~/intercom/radio-bridge/radio_bridge.py` (service `radio-bridge` in `~/intercom/compose.yml`) |
 | On-air control + unit-state metrics | source `~/monitoring/{{ control_unit }}/control.py`, installed copy `/opt/{{ control_unit }}/` (user `{{ control_user }}`, may only start/stop {{ gnb_unit }}) |
 | Open5GS | `/etc/open5gs/*.yaml`, subscribers in MongoDB (host, port 27017) |
+{% if crew_enabled %}
+| Crew onboarding + quick productions | `/opt/{{ crew_unit }}/crew.py` (service `{{ crew_unit }}`, 127.0.0.1:{{ crew_port }}), people and links in `/var/lib/{{ crew_unit }}/crew.db` (mode 600: SRT passphrases, invite tokens) |
+{% endif %}
 | Slides | `~/presentation/NN-*.html` + `style.css` |
 | Local source patches | `~/obcell/patches/` |
 | Backups | `~/obcell-backups/` (`obcell backup`) |
@@ -72,6 +75,21 @@ CPU layout: not pinned (`cpu_pinning: false`); the gNB and the containers share 
 **Health check:** `obcell status`. Homepage's *Obcell health* tile shows firing alerts and services that are down. Click it for Grafana's alert list. The rules are in `prometheus/rules/obcell.yml`; nothing is sent to phones yet.
 
 **Cell on/off:** use the Homepage *{{ cell_label }} on-air control* tile, or `obcell onair` / `obcell offair`.
+{% if crew_enabled %}
+
+**Start a production in one step:** open the Homepage *Crew* tile (`https://{{ obcell_link_host }}/crew/`), then *Quick production*.
+1. Name it, keep or change the Intercom lines (a line called *Radio* gets the radio feed), and paste the people, one per line:
+   `Name, guest` · `Name, camera` (SRT encoder) · `Name, camera phone` (browser) · `Name, director` (any other word = production staff
+   with that position). An optional third field sets the two-letter OwnTracks tracker ID.
+2. *Create production* makes the Open Live production, an Intercom production with those lines, everyone's personal page, and goes live.
+3. Send each person their link (*Page & QR*). Guests get the join button; camera operators their SRT address or camera page plus
+   the Intercom lines; staff the Intercom lines and a Studio link. Everyone gets the OwnTracks setup.
+4. Switching and graphics are in Open Live Studio (*Studio* button). *Stop* / *Go live* toggle the production from the dashboard.
+5. *End* removes everyone (their links die), deletes the Open Live production, and deletes the Intercom production if the
+   dashboard made it.
+
+Go live from the name the guests will use: the LAN IP counts as `{{ obcell_mdns_name }}` (see *Open Live guest links* below).
+{% endif %}
 
 **Edit the front door:**
 1. Edit `~/openlive/caddy/Caddyfile` (any editor; the directory is mounted).

@@ -1,4 +1,4 @@
-"""Crew onboarding for an Obcell: one place to add and remove the people who contribute signals to a production.
+"""Crew onboarding for an Obcell: one place to start a production and add and remove the people working on it.
 
 Runs on 127.0.0.1 (port from config.json) behind Caddy:
   /crew/            admin dashboard, behind the Authelia login (Caddy passes Remote-User)
@@ -8,8 +8,13 @@ Adding a person creates what their role needs, in the other Obcell services:
   guest            an Open Live WHIP source on a guest slot (with a return feed) + a guest invite link
   camera, srt      an Open Live SRT listener source on its own port, with its own passphrase
   camera, whip     like a guest: a browser/phone camera via the guest page
-and on their page: the Intercom lines of the linked Intercom production (camera operators) and an
+  staff            nothing in Open Live: production personnel (director, producer, audio, ...)
+and on their page: the Intercom lines of the linked Intercom production (camera operators and staff) and an
 OwnTracks setup QR code with their name and tracker ID (everyone).
+
+Quick production (dashboard, top): one form creates the Open Live production and an Intercom production
+with its lines, links them, adds a pasted roster and goes live, so a show needs no Studio panel to set up.
+"End" removes everyone and deletes the production (and the Intercom production, if it was made here).
 Deleting a person revokes the invite, removes the source from the production, deletes the source and
 the page. Secrets (SRT passphrases, invite tokens) live only in the SQLite file (mode 600) and on the
 person's page.
@@ -34,6 +39,7 @@ C = json.load(open(CONFIG))
 DB_PATH = C["db"]
 OL = C["openlive_api"]              # http://127.0.0.1:3000/api/v1
 IC = C.get("intercom_api")          # http://127.0.0.1:8000/api/v1, or null without Intercom
+IC_KEY = C.get("intercom_key")      # the manager's API_KEY: needed to create and delete Intercom productions
 LOCK = threading.Lock()             # serialises changes (port / mixer input allocation)
 MAX_INPUTS = int(C.get("max_mixer_inputs", 16))
 INVITE_TTL = 7 * 86400              # Open Live's maximum
@@ -58,6 +64,11 @@ def init_db():
               invite_id TEXT, invite_token TEXT, invite_expires TEXT, created INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS links (production_id TEXT PRIMARY KEY, intercom_id TEXT);
             """)
+            # added with quick productions: staff positions, and which Intercom productions we made ourselves
+            if "position" not in {r[1] for r in con.execute("PRAGMA table_info(people)")}:
+                con.execute("ALTER TABLE people ADD COLUMN position TEXT")
+            if "owned" not in {r[1] for r in con.execute("PRAGMA table_info(links)")}:
+                con.execute("ALTER TABLE links ADD COLUMN owned INTEGER NOT NULL DEFAULT 0")
     finally:
         os.umask(old)
     os.chmod(DB_PATH, 0o600)
@@ -68,19 +79,24 @@ class ApiError(Exception):
     pass
 
 
-def api(base, method, path, body=None, host=None, ok404=False):
-    headers = {"Accept": "application/json"}
+def api(base, method, path, body=None, host=None, ok404=False, headers=None, timeout=15):
+    headers = {"Accept": "application/json", **(headers or {})}
     data = None
     if body is not None:
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
     if host:
         headers["Host"] = host
+    if base == IC and IC_KEY:
+        headers["Authorization"] = f"Bearer {IC_KEY}"
     req = urllib.request.Request(base + path, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             text = r.read().decode()
-            return json.loads(text) if text else None
+            try:
+                return json.loads(text) if text else None
+            except ValueError:   # some calls (Intercom deletes) answer with plain text
+                return text
     except urllib.error.HTTPError as e:
         if ok404 and e.code == 404:
             return None
@@ -159,20 +175,27 @@ def initials(name):
     return (re.sub(r"[^A-Za-z0-9]", "", tid) or "XX").upper()[:2]
 
 
-def add_person(name, role, ingest, pid, tid=""):
+def add_person(name, role, ingest, pid, tid="", position=""):
     name = " ".join(name.split())[:80]
     if not name:
         raise ApiError("name is required")
-    if role not in ("guest", "camera"):
-        raise ApiError("role must be guest or camera")
-    ingest = "whip" if role == "guest" else ingest
-    if ingest not in ("srt", "whip"):
+    if role not in ("guest", "camera", "staff"):
+        raise ApiError("role must be guest, camera or staff")
+    ingest = {"guest": "whip", "staff": "none"}.get(role, ingest)
+    if ingest not in ("srt", "whip", "none"):
         raise ApiError("ingest must be srt or whip")
+    position = " ".join(position.split())[:40] if role == "staff" else ""
     tid = re.sub(r"[^A-Za-z0-9]", "", tid).upper()[:2] or initials(name)
     with LOCK:
         prod = ol_production(pid)
         if not prod:
             raise ApiError("production not found")
+        if role == "staff":   # production personnel: no Open Live source, only their page
+            token = secrets.token_urlsafe(24)
+            with db() as con:
+                con.execute("INSERT INTO people (token,name,tid,role,ingest,production_id,position,created) VALUES (?,?,?,?,?,?,?,?)",
+                            (token, name, tid, role, ingest, pid, position or None, int(time.time())))
+            return token
         mixer_input = free_mixer_input(prod)
         created = []  # rollback list
         try:
@@ -265,9 +288,119 @@ def intercom_for(pid, prod=None):
     return None
 
 
+ROLE_WORDS = {   # roster shorthand -> (role, ingest)
+    "guest": ("guest", "whip"), "talent": ("guest", "whip"), "remote guest": ("guest", "whip"),
+    "camera": ("camera", "srt"), "cam": ("camera", "srt"), "srt": ("camera", "srt"), "camera srt": ("camera", "srt"),
+    "camera phone": ("camera", "whip"), "camera browser": ("camera", "whip"), "camera whip": ("camera", "whip"),
+    "cam phone": ("camera", "whip"), "phone": ("camera", "whip"), "browser": ("camera", "whip"), "whip": ("camera", "whip"),
+}
+
+
+def parse_roster(text):
+    """One person per line: `Name, role[, tracker ID]`. Role is guest, camera (SRT), camera phone (browser), or any
+    other word, which makes them production staff with that position (director, producer, audio, ...)."""
+    people = []
+    for n, raw in enumerate(text.splitlines(), 1):
+        parts = [p.strip() for p in re.split(r"[,;\t]", raw)]
+        if not parts[0]:
+            continue
+        word = " ".join(parts[1].lower().split()) if len(parts) > 1 and parts[1] else "crew"
+        role, ingest = ROLE_WORDS.get(word, ("staff", "none"))
+        position = "" if role != "staff" else (parts[1] if len(parts) > 1 and parts[1] else "Crew")
+        people.append({"line": n, "name": parts[0], "role": role, "ingest": ingest, "position": position,
+                       "tid": parts[2] if len(parts) > 2 else ""})
+    if len(people) > 60:
+        raise ApiError("the roster has more than 60 people")
+    return people
+
+
+def openlive_fwd(host):
+    """Headers that make an activation look like it came through the :7443 front door on the name the operator uses,
+    so WHIP links point there (Open Live only accepts its TRUSTED_HOSTS; the LAN IP falls back to the mDNS name)."""
+    h = host if host in C["openlive_names"] else C["openlive_host"]
+    return {"X-Forwarded-Host": f"{h}:{C['openlive_port']}", "X-Forwarded-Proto": "https"}
+
+
+def set_live(pid, on, host):
+    q = urllib.parse.quote(pid)
+    if on:
+        api(OL, "POST", f"/productions/{q}/activate", headers=openlive_fwd(host))
+    else:
+        api(OL, "POST", f"/productions/{q}/deactivate", timeout=120)   # may upload a recording first
+
+
+def quick_production(name, lines_text, roster_text, golive, host):
+    """Open Live production + Intercom production with lines + link + roster + go live. Returns (production id, notes)."""
+    name = " ".join(name.split())[:100]
+    if not name:
+        raise ApiError("the production needs a name")
+    roster = parse_roster(roster_text)   # before creating anything: a bad roster changes nothing
+    lines = []
+    for l in re.split(r"[,\n]", lines_text):
+        l = " ".join(l.split())[:60]
+        if l and l.lower() not in {x.lower() for x in lines}:
+            lines.append(l)
+    if len(lines) > 12:
+        raise ApiError("at most 12 Intercom lines")
+    if any(p["name"].lower() == q["name"].lower() for i, p in enumerate(roster) for q in roster[:i]):
+        raise ApiError("two people in the roster have the same name")
+    if any(p["name"] == name for p in ol_productions() or []):
+        raise ApiError(f"a production called {name} already exists")
+    prod = api(OL, "POST", "/productions", {"name": name})
+    pid, notes, ic_id = prod["_id"], [], None
+    if IC and lines:
+        try:
+            icp = api(IC, "POST", "/production", {"name": name, "lines": [{"name": l} for l in lines]})
+            ic_id = str(icp["productionId"])
+        except (ApiError, KeyError, TypeError) as e:
+            notes.append(f"Intercom production not created: {e}")
+    with db() as con:
+        con.execute("INSERT INTO links (production_id, intercom_id, owned) VALUES (?, ?, ?) ON CONFLICT(production_id) "
+                    "DO UPDATE SET intercom_id=excluded.intercom_id, owned=excluded.owned", (pid, ic_id, 1 if ic_id else 0))
+    for p in roster:
+        try:
+            add_person(p["name"], p["role"], p["ingest"], pid, p["tid"], p["position"])
+        except ApiError as e:
+            notes.append(f"roster line {p['line']} ({p['name']}): {e}")
+    if golive:
+        try:
+            set_live(pid, True, host)
+        except ApiError as e:
+            notes.append(f"not live: {e}")
+    return pid, notes
+
+
+def end_production(pid):
+    """Remove everyone, delete the Open Live production (which stops it) and the Intercom production if we made it."""
+    errors = []
+    with db() as con:
+        ids = [r[0] for r in con.execute("SELECT id FROM people WHERE production_id=?", (pid,))]
+        link = con.execute("SELECT intercom_id, owned FROM links WHERE production_id=?", (pid,)).fetchone()
+    for i in ids:
+        errors += delete_person(i)
+    if errors:
+        return errors
+    try:
+        api(OL, "DELETE", f"/productions/{urllib.parse.quote(pid)}", ok404=True, timeout=120)
+    except ApiError as e:
+        return [str(e)]
+    if link and link["owned"] and link["intercom_id"] and IC:
+        try:
+            api(IC, "DELETE", f"/production/{urllib.parse.quote(str(link['intercom_id']))}", ok404=True)
+        except ApiError as e:
+            errors.append(f"Open Live production deleted, but the Intercom production is still there: {e}")
+    with db() as con:
+        con.execute("DELETE FROM links WHERE production_id=?", (pid,))
+    return errors
+
+
 # ---------------------------------------------------------------- rendering helpers
 E_ = html.escape
 
+
+def js_confirm(text):
+    """onsubmit/onclick attribute value asking `text`: JSON-quoted, then HTML-escaped, so names can't break out."""
+    return E_(f"return confirm({json.dumps(text)})")
 
 
 def host_of(handler):
@@ -326,6 +459,11 @@ input,select{font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var
 .qr{background:#fff;padding:8px;border-radius:10px;width:min(100%,15rem)}.qr svg{display:block;width:100%;height:auto}
 .qr.sm{width:min(100%,9rem)}.grid2{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
 .big{font-size:1.15rem;font-weight:650}.step{display:grid;gap:8px}
+textarea{font:inherit;font-size:.9rem;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);width:100%;min-height:9rem}
+.quick{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}.quick label{display:grid;gap:3px;font-size:.75rem;color:var(--muted)}
+.quick .wide{grid-column:1/-1}.check{display:flex!important;gap:6px;align-items:center;font-size:.9rem!important;color:var(--fg)!important}
+.note{border:1px solid var(--warn);border-radius:10px;padding:10px 12px}.note li{margin:2px 0}
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px}.bar .end{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
 @media (max-width:560px){.hide-sm{display:none}}
 """
 
@@ -354,23 +492,54 @@ def expires_txt(iso):
     return f'<span class="pill {"warn" if left < 86400 else ""}">invite {int(left // 86400)} d {int(left % 86400 // 3600)} h left</span>'
 
 
-def admin_page(handler, error=""):
+def kind_txt(p):
+    if p["role"] == "guest":
+        return "Guest"
+    if p["role"] == "staff":
+        return p["position"] or "Staff"
+    return f'Camera · {p["ingest"].upper()}' + (f' :{p["srt_port"]}' if p["srt_port"] else "")
+
+
+def role_txt(p):
+    return {"guest": "a guest", "camera": "a camera operator"}.get(p["role"]) or f'the {(p["position"] or "crew").lower()}'
+
+
+QUICK_PLACEHOLDER = "Kari Nordmann, guest\nOla Hansen, camera\nPer Olsen, camera phone\nAnne Berg, director\nTor Lie, audio"
+
+
+def quick_panel(open_):
+    return f'''<section class="panel"><details{" open" if open_ else ""}><summary class="big" style="cursor:pointer">Quick production</summary>
+<p class="muted small" style="margin:6px 0 10px">One step to a running show: creates the Open Live production and an Intercom production with these
+lines, adds everyone with their own page, and goes live. Switching and graphics stay in Open Live Studio.</p>
+<form method="post" action="quick" class="quick" onsubmit="this.querySelector('button').disabled=true;this.querySelector('button').textContent='Setting up…'">
+<label>Production name<input name="name" required maxlength="100" placeholder="Saturday match"></label>
+<label>Intercom lines (comma separated){'' if IC else ' · Intercom is off'}<input name="lines" maxlength="400" value="Talkback, Production, Radio"{'' if IC else ' disabled'}></label>
+<label class="wide">People, one per line: <span class="mono">Name, role</span> · roles: <b>guest</b>, <b>camera</b> (SRT encoder),
+<b>camera phone</b> (browser), or a position (<b>director</b>, <b>producer</b>, <b>audio</b>, …) for production staff · optional third field: tracker ID
+<textarea name="roster" placeholder="{QUICK_PLACEHOLDER}"></textarea></label>
+<label class="check"><input type="checkbox" name="golive" value="1" checked> Go live now</label>
+<div><button class="primary">Create production</button></div></form></details></section>'''
+
+
+def admin_page(handler, error="", notes=""):
     host = host_of(handler)
     prods = ol_productions()
     with db() as con:
         people = con.execute("SELECT * FROM people ORDER BY production_id, role DESC, name").fetchall()
         links = {r[0]: r[1] for r in con.execute("SELECT production_id, intercom_id FROM links")}
+        owned = {r[0]: r[1] for r in con.execute("SELECT production_id, owned FROM links")}
     icps = ic_productions()
     out = [f'<header><div class="small"><a href="/">← Portal</a></div><h1>Crew</h1>'
-           f'<p class="muted" style="margin:4px 0 0">Add the people who contribute signals to a production. Each gets a personal page '
-           f'with their links: send them the link or let them scan its QR code.</p></header>']
+           f'<p class="muted" style="margin:4px 0 0">Start a production and add the people working on it: guests, camera operators '
+           f'and production staff. Each gets a personal page with their links: send them the link or let them scan its QR code.</p></header>']
     if error:
         out.append(f'<div class="err">{E_(error)}</div>')
+    if notes:
+        out.append('<div class="note"><b>Done, with these exceptions:</b><ul>' + "".join(f"<li>{E_(n)}</li>" for n in notes.split("\n") if n) + '</ul></div>')
     if prods is None:
         out.append('<div class="err">Open Live is not reachable (127.0.0.1:3000).</div>')
         prods = []
-    if not prods:
-        out.append(f'<div class="panel">No productions yet. Create one in <a href="https://{E_(host)}:{C["openlive_port"]}/">Open Live Studio</a>, then come back here.</div>')
+    out.append(quick_panel(not prods))
     known = {p["_id"] for p in prods}
     for prod in prods:
         pid = prod["_id"]
@@ -380,7 +549,7 @@ def admin_page(handler, error=""):
                        f'{E_(i.get("name", "?"))}</option>' for i in icps)
         rows = []
         for p in crew:
-            kind = "Guest" if p["role"] == "guest" else f'Camera · {p["ingest"].upper()}' + (f' :{p["srt_port"]}' if p["srt_port"] else "")
+            kind = kind_txt(p)
             link = f'https://{host}/crew/p/{p["token"]}'
             rows.append(
                 f'<tr><td><b>{E_(p["name"])}</b> <span class="muted small">({E_(p["tid"])})</span></td><td>{E_(kind)}</td>'
@@ -388,21 +557,32 @@ def admin_page(handler, error=""):
                 f'<td>{expires_txt(p["invite_expires"]) if p["invite_id"] else ""}</td>'
                 f'<td style="white-space:nowrap"><a class="btn" href="person/{p["id"]}">Page &amp; QR</a> '
                 f'<a class="btn hide-sm" href="{E_(link)}" target="_blank" rel="noopener">Open</a> '
-                f'<form class="inline" method="post" action="delete" onsubmit="return confirm(\'Remove {E_(p["name"])}? Their links stop working.\')">'
+                f'<form class="inline" method="post" action="delete" onsubmit="{js_confirm("Remove " + p["name"] + "? Their links stop working.")}">'
                 f'<input type="hidden" name="id" value="{p["id"]}"><button class="danger">Remove</button></form></td></tr>')
         table = (f'<table><tr><th>Name</th><th>Role</th><th class="hide-sm">Input</th><th></th><th></th></tr>{"".join(rows)}</table>'
                  if rows else '<p class="muted small" style="margin:0">Nobody added yet.</p>')
         ic_form = "" if not IC else (
             f'<form class="inline" method="post" action="link" style="margin-left:auto"><input type="hidden" name="production" value="{E_(pid)}">'
             f'<label class="small muted">Intercom <select name="intercom" onchange="this.form.submit()"><option value="">— none —</option>{opts}</select></label></form>')
-        out.append(f'''<section class="panel"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
-<span class="big">{E_(prod.get("name", pid))}</span>{status_pill(prod.get("status"))}
-{ic_form}</div>
+        st = prod.get("status")
+        live_btn = (f'<form class="inline" method="post" action="live"><input type="hidden" name="production" value="{E_(pid)}">'
+                    + (f'<input type="hidden" name="on" value="0"><button onclick="{js_confirm("Stop the production? Feeds and guests drop off.")}">Stop</button>'
+                       if st in ("active", "activating") else '<input type="hidden" name="on" value="1"><button class="primary">Go live</button>')
+                    + '</form>')
+        end_txt = (f'End {prod.get("name", "")}? Everyone is removed, their links stop working, and the production is deleted '
+                   f'from Open Live{" and Intercom" if links.get(pid) and owned.get(pid) else ""}.')
+        end_btn = (f'<form class="inline" method="post" action="end" onsubmit="{js_confirm(end_txt)}">'
+                   f'<input type="hidden" name="production" value="{E_(pid)}"><button class="danger">End</button></form>')
+        studio = f'<a class="btn hide-sm" href="https://{E_(host if host in C["openlive_names"] else C["openlive_host"])}:{C["openlive_port"]}/" target="_blank" rel="noopener">Studio</a>'
+        out.append(f'''<section class="panel"><div class="bar">
+<span class="big">{E_(prod.get("name", pid))}</span>{status_pill(st)}
+{ic_form}<span class="end">{live_btn}{studio}{end_btn}</span></div>
 {table}
 <form class="add" method="post" action="add"><input type="hidden" name="production" value="{E_(pid)}">
 <label>Name<input name="name" required maxlength="80" placeholder="Kari Nordmann"></label>
-<label>Role<select name="role" onchange="this.form.ingest.disabled=this.value==='guest'"><option value="guest">Guest</option><option value="camera">Camera operator</option></select></label>
+<label>Role<select name="role" onchange="this.form.ingest.disabled=this.value!=='camera';this.form.position.disabled=this.value!=='staff'"><option value="guest">Guest</option><option value="camera">Camera operator</option><option value="staff">Production staff</option></select></label>
 <label>Feed<select name="ingest" disabled><option value="srt">SRT (encoder)</option><option value="whip">Browser / phone</option></select></label>
+<label>Position<input name="position" maxlength="40" size="10" placeholder="Director" disabled></label>
 <label>Tracker ID<input name="tid" maxlength="2" size="3" placeholder="auto"></label>
 <button class="primary">Add</button></form></section>''')
     orphans = [p for p in people if p["production_id"] not in known]
@@ -410,6 +590,8 @@ def admin_page(handler, error=""):
         out.append('<section class="panel"><h2>People whose production is gone</h2><table>' + "".join(
             f'<tr><td>{E_(p["name"])}</td><td><form class="inline" method="post" action="delete"><input type="hidden" name="id" value="{p["id"]}">'
             f'<button class="danger">Remove</button></form></td></tr>' for p in orphans) + '</table></section>')
+    if any(p.get("status") == "activating" for p in prods):   # follow the activation without a manual reload
+        out.append('<script>setTimeout(function(){location.reload()},3000)</script>')
     out.append('<p class="muted small">SRT feeds listen only while the production is active. Personal pages and invites work on the '
                'Obcell\'s LAN and tailnet; phones need the Obcell root CA (see the runbook) to open them without a warning.</p>')
     return page("Crew", "".join(out))
@@ -435,14 +617,21 @@ def person_sections(host, p, prod, admin=False):
 <tr><th>Passphrase</th><td class="mono">{E_(p["srt_passphrase"])}</td></tr><tr><th>Encryption</th><td>AES-128 (key length 16)</td></tr>
 <tr><th>Latency</th><td>200 ms (raise on bad links)</td></tr><tr><th>Video</th><td>H.264, AAC audio, MPEG-TS</td></tr></table>
 <details><summary class="small">Full URLs (LAN and tailnet)</summary>{lines}</details>{live_note}</section>''')
-    if p["role"] == "camera" and IC:
+    if p["role"] == "staff":
+        h = host if host in C["openlive_names"] else C["openlive_host"]
+        s.append(f'<section class="panel step"><h2>Open Live Studio</h2><p style="margin:0">Switching, graphics and the program '
+                 f'monitor. Needs the operator login.</p><div><a class="btn" href="https://{E_(h)}:{C["openlive_port"]}/" rel="noopener">Open Studio</a></div></section>')
+    if p["role"] in ("camera", "staff") and IC:
         ic_id = intercom_for(p["production_id"], prod)
         icp = ic_production(ic_id) if ic_id else None
         if icp and icp.get("lines"):
-            btns = "".join(f'<a class="btn" href="https://{E_(host)}:{C["intercom_port"]}/calls?lines={E_(str(icp["productionId"]))}:{E_(str(l.get("id")))}" '
-                           f'rel="noopener">{E_(l.get("name", "line"))}</a> ' for l in icp["lines"])
+            base = f'https://{host}:{C["intercom_port"]}/calls?guest=1&lines='
+            ref = lambda l: f'{icp["productionId"]}:{l.get("id")}'
+            all_lines = f'<a class="btn primary" href="{E_(base + ",".join(ref(l) for l in icp["lines"]))}" rel="noopener">All lines</a> '
+            btns = "".join(f'<a class="btn" href="{E_(base + ref(l))}" rel="noopener">{E_(l.get("name", "line"))}</a> ' for l in icp["lines"])
             s.append(f'<section class="panel step"><h2>Intercom · {E_(icp.get("name", ""))}</h2>'
-                     f'<p style="margin:0">Tap a line to talk to the team. Enter <b>{E_(p["name"])}</b> as your name the first time.</p><div>{btns}</div></section>')
+                     f'<p style="margin:0">Join the lines to talk to the team. Enter <b>{E_(p["name"])}</b> as your name the first time.</p>'
+                     f'<div>{all_lines if len(icp["lines"]) > 1 else ""}{btns}</div></section>')
         else:
             s.append('<section class="panel"><h2>Intercom</h2><p class="muted" style="margin:0">No Intercom production is linked yet.</p></section>')
     if not C.get("owntracks_url"):
@@ -464,7 +653,7 @@ def personal_page(handler, token):
     prod = ol_production(p["production_id"])
     head = (f'<header><div class="small muted">{E_((prod or {}).get("name", "Production"))} {status_pill((prod or {}).get("status"))}</div>'
             f'<h1>Hi {E_(p["name"])}</h1><p class="muted" style="margin:4px 0 0">You are '
-            f'{"a guest" if p["role"] == "guest" else "a camera operator"} on this production. Keep this page: everything you need is here.</p></header>')
+            f'{E_(role_txt(p))} on this production. Keep this page: everything you need is here.</p></header>')
     return 200, page(f'{p["name"]} · crew', head + person_sections(host, p, prod), True)
 
 
@@ -479,8 +668,8 @@ def admin_person(handler, pid_row, error=""):
     renew = (f'<form class="inline" method="post" action="../renew"><input type="hidden" name="id" value="{p["id"]}">'
              f'<button>Renew invite (7 days)</button></form>') if p["ingest"] == "whip" else ""
     body = (f'<header><div class="small"><a href="../">← Crew</a></div><h1>{E_(p["name"])}</h1>'
-            f'<p class="muted" style="margin:4px 0 0">{"Guest" if p["role"] == "guest" else "Camera operator"} on '
-            f'{E_((prod or {}).get("name", "?"))} · {E_(p["mixer_input"] or "")}</p></header>'
+            f'<p class="muted" style="margin:4px 0 0">{E_(kind_txt(p))} on '
+            f'{E_((prod or {}).get("name", "?"))}{" · " + E_(p["mixer_input"]) if p["mixer_input"] else ""}</p></header>'
             + (f'<div class="err">{E_(error)}</div>' if error else "")
             + f'<section class="panel step"><h2>Personal page</h2><p style="margin:0">Send this link, or let them scan the code:</p>'
               f'<div class="mono">{E_(link)}</div><div class="qr" role="img" aria-label="QR code for the personal page">{qr_svg(link)}</div>'
@@ -522,8 +711,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.user():   # everything else is the dashboard: only via Caddy + Authelia
             return self.send(403, page("Login required", '<div class="panel">Login required.</div>'))
         if path in ("/", ""):
-            err = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("error", [""])[0]
-            return self.send(200, admin_page(self, err))
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            return self.send(200, admin_page(self, qs.get("error", [""])[0], qs.get("notes", [""])[0]))
         m = re.fullmatch(r"/person/(\d+)/?", path)
         if m:
             err = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("error", [""])[0]
@@ -539,10 +728,18 @@ class Handler(BaseHTTPRequestHandler):
         length = min(int(self.headers.get("Content-Length") or 0), 16384)
         form = {k: v[0] for k, v in urllib.parse.parse_qs(self.rfile.read(length).decode(errors="replace")).items()}
         action = urllib.parse.urlsplit(self.path).path.strip("/")
-        back, error = "./", ""
+        back, error, notes = "./", "", []
         try:
             if action == "add":
-                add_person(form.get("name", ""), form.get("role", ""), form.get("ingest", "srt"), form.get("production", ""), form.get("tid", ""))
+                add_person(form.get("name", ""), form.get("role", ""), form.get("ingest", "srt"), form.get("production", ""),
+                           form.get("tid", ""), form.get("position", ""))
+            elif action == "quick":
+                _, notes = quick_production(form.get("name", ""), form.get("lines", "") if IC else "", form.get("roster", ""),
+                                            form.get("golive") == "1", host_of(self))
+            elif action == "live":
+                set_live(form.get("production", ""), form.get("on") == "1", host_of(self))
+            elif action == "end":
+                error = "; ".join(end_production(form.get("production", "")))
             elif action == "delete":
                 errs = delete_person(int(form.get("id", "0")))
                 error = "; ".join(errs)
@@ -559,7 +756,8 @@ class Handler(BaseHTTPRequestHandler):
             error = str(e)
         print(f"{time.strftime('%F %T')} {self.user()} {action} {form.get('name') or form.get('id') or form.get('production', '')}"
               f"{' ERROR ' + error if error else ''}", flush=True)
-        loc = back + (("&" if "?" in back else "?") + urllib.parse.urlencode({"error": error}) if error else "")
+        q = {k: v for k, v in (("error", error), ("notes", "\n".join(notes)[:1500])) if v}
+        loc = back + (("&" if "?" in back else "?") + urllib.parse.urlencode(q) if q else "")
         self.send(303, "", "text/plain", {"Location": loc})
 
     def log_message(self, *args):

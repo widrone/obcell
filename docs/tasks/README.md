@@ -21,6 +21,7 @@ Open work, one file per task, written so that a person or an agent can pick it u
 | 015 | [Upstream WebUI access-control fixes, private .env](015-webui-upstream-fixes.md) | test machine, reference Obcell | **yes** (source choice, apply) | 014 |
 | 016 | [MongoDB 8.0 refuses Ubuntu 26.04's own kernels](016-mongodb-kernel-2604.md) | anywhere | **yes** (which fix) | 004 |
 | 017 | [Crew onboarding: guests and camera operators](017-crew-onboarding.md) | dev box | **yes** (real-world trial) | – |
+| 018 | [Quick production and production staff](018-quick-production.md) | dev box | **yes** (a real show) | 017 |
 
 ## Format
 

@@ -164,14 +164,25 @@ and 8443 on the tailnet name.
 ## Crew onboarding
 
 `crew_enabled: true` (default) adds a **Crew** tile to the portal: `https://<name>/crew/`, behind the operator
-login. Pick a production (create it in Open Live Studio first), then add people:
+login.
+
+**Quick production** (top of the dashboard) starts a show without the Studio panels. One form takes a
+name, the Intercom lines (default *Talkback, Production, Radio*) and the people, one per line as
+`Name, role[, tracker ID]`. Roles are `guest`, `camera` (SRT), `camera phone` (browser), or any other word,
+which adds production staff with that position (`director`, `producer`, `audio`, …). It creates the Open Live
+production and an Intercom production with those lines, links them, adds everyone and goes live. Each
+production on the dashboard has **Go live / Stop**, **Studio** and **End**; End removes everyone and deletes
+the production, plus the Intercom production if the dashboard made it.
+
+People can also be added one at a time to any production, including ones made in Studio:
 
 - **Guest:** an Open Live guest slot and invite. Their page has the join button and an OwnTracks QR code.
 - **Camera operator, SRT:** their own SRT listener port (`crew_srt_ports`, default 9010–9049/UDP) and
   passphrase. The port is open only while the production is live.
 - **Camera operator, browser:** like a guest, for a phone or laptop camera.
+- **Production staff:** no Open Live source. Their page has the Intercom lines and a Studio link.
 
-Camera operators also get buttons for the lines of the linked Intercom production (chosen per production
+Camera operators and staff also get buttons for the lines of the linked Intercom production (chosen per production
 on the dashboard; default: the one with the same name). Everyone gets an OwnTracks setup with their name and
 a two-letter tracker ID.
 
@@ -179,6 +190,9 @@ Each person's page is `https://<name>/crew/p/<token>`. No login is needed; the t
 the person revokes the invite and deletes the Open Live source, which kills the page. Guest invites last at
 most 7 days; **Renew invite** on the person's page makes a new one. The data lives in
 `/var/lib/obcell-crew/crew.db` (mode 600; it holds SRT passphrases and invite tokens).
+
+The dashboard creates and deletes Intercom productions with the manager's API key (`smb_apikey`), which is
+in its config file (`/etc/obcell-crew/config.json`, mode 640).
 
 Pages, invites and SRT ports work on the LAN and the tailnet. Phones need the Obcell root CA
 (`~/openlive/openlive-root-ca.crt`) to open the pages without a warning.
