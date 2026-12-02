@@ -1,6 +1,7 @@
 # Clone/checkout a repo at a pinned version and keep local patches applied.
 # vars: repo, dest, version, patches (list of local patch files), owner
 # sets: git_patched_changed (true when the source tree changed -> rebuild)
+#       git_patched_any_changed (true when any repo changed since the caller reset it: use this in a loop)
 - name: "{{ dest | basename }}: present"
   ansible.builtin.git:
     repo: "{{ repo }}"
@@ -87,3 +88,6 @@
 - name: "{{ dest | basename }}: changed?"
   ansible.builtin.set_fact:
     git_patched_changed: "{{ (_clone is changed) or (_moved is changed) or (_patched is changed) }}"
+    # Included in a loop, git_patched_changed only holds the last repo's answer: callers that loop reset this
+    # to false first and read it afterwards.
+    git_patched_any_changed: "{{ git_patched_any_changed | default(false) or (_clone is changed) or (_moved is changed) or (_patched is changed) }}"
