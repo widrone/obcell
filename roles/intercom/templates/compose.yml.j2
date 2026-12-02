@@ -121,6 +121,26 @@ services:
     volumes:
       - radio_state:/state      # on/off switch, survives restarts
 
+{% if talk_bridge_enabled %}
+  # Talk bridge: crew members on any network talk on an Intercom line from their crew page. The SFU is ICE-lite on
+  # a private address, so the bridge does WebRTC with the browser (STUN/TURN) and joins the line here over
+  # WHIP/WHEP. Only the crew service calls it (127.0.0.1:{{ talk_bridge_port }}).
+  talk-bridge:
+    build: ./talk-bridge
+    restart: unless-stopped
+    network_mode: host          # ICE with remote browsers, and the manager (:8000) + SFU (UDP 10000) locally
+    {{ container_cpuset_line }}
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+    depends_on:
+      - manager
+    environment:
+      WHIP_AUTH_KEY: ${WHIP_AUTH_KEY}
+      TALK_BRIDGE_PORT: "{{ talk_bridge_port }}"
+
+{% endif %}
 volumes:
   mongo_data:
   radio_state:

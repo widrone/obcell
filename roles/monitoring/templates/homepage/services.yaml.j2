@@ -1,5 +1,42 @@
 # Links use {{ ('the Tailscale name ' ~ obcell_link_host ~ ' (works on the tailnet)') if obcell_tailnet_name else ('the LAN name ' ~ obcell_link_host) }}; status checks and figures are read server-side on this host.
-- 5G network:
+- Production:
+{% if crew_enabled %}
+    - Crew:
+        icon: mdi-account-group
+        description: Start a production in one step · guests, camera operators and staff each get a page with their feed, talkback and location
+        href: https://{{ obcell_link_host }}/crew/
+        siteMonitor: http://127.0.0.1:{{ crew_port }}/health
+{% endif %}
+    - Open Live Studio:
+        icon: mdi-video-switch
+        description: Vision mixer, guests (WHIP) and graphics · runs by default (≈1% CPU idle)
+        href: https://{{ obcell_link_host }}:7443/
+        siteMonitor: http://127.0.0.1:8081
+    - Open Intercom:
+        icon: mdi-headset
+        description: Crew intercom · guests can join without login
+        href: https://{{ obcell_link_host }}:8443
+        siteMonitor: http://127.0.0.1:8082
+{% if owntracks_enabled %}
+    - OwnTracks:
+        icon: mdi-map-marker-radius
+        description: Where the crew's phones are (OwnTracks app) · live map, tracks and table
+        href: https://{{ obcell_link_host }}:{{ owntracks_https_port }}/
+        siteMonitor: http://127.0.0.1:{{ owntracks_recorder_port }}/
+    - Add a phone to OwnTracks:
+        icon: mdi-qrcode
+        description: Setup page with the QR code · no login, show it to the crew
+        href: https://{{ obcell_link_host }}:{{ owntracks_https_port }}/join/
+{% endif %}
+{% if tunnel_enabled %}
+    - Crew from any network:
+        icon: mdi-earth
+        description: Cloudflare Tunnel ({{ tunnel_mode }}) · crew pages, guest joins, encoders and talkback without Tailscale · the public link is on the Crew page
+        href: https://{{ obcell_link_host }}/crew/
+        siteMonitor: http://127.0.0.1:{{ tunnel_metrics_port }}/ready
+{% endif %}
+
+- Radio and cell:
     - gNB {{ cell_label }} ({{ cell_freq_label ~ ' MHz' }}):
         icon: mdi-radio-tower
         description: OCUDU gNB on the {{ sdr.short }} · systemd unit {{ gnb_unit }}
@@ -62,43 +99,6 @@
               format: {type: bitrate}
             - label: Flows
               query: sum(ntopng_interface_flows{ifname="ogstun"}) or vector(0)
-
-- Production:
-    - Open Live Studio:
-        icon: mdi-video-switch
-        description: Vision mixer, guests (WHIP) and graphics · runs by default (≈1% CPU idle)
-        href: https://{{ obcell_link_host }}:7443/
-        siteMonitor: http://127.0.0.1:8081
-    - Open Intercom:
-        icon: mdi-headset
-        description: Crew intercom · guests can join without login
-        href: https://{{ obcell_link_host }}:8443
-        siteMonitor: http://127.0.0.1:8082
-{% if owntracks_enabled %}
-    - OwnTracks:
-        icon: mdi-map-marker-radius
-        description: Where the crew's phones are (OwnTracks app) · live map, tracks and table
-        href: https://{{ obcell_link_host }}:{{ owntracks_https_port }}/
-        siteMonitor: http://127.0.0.1:{{ owntracks_recorder_port }}/
-    - Add a phone to OwnTracks:
-        icon: mdi-qrcode
-        description: Setup page with the QR code · no login, show it to the crew
-        href: https://{{ obcell_link_host }}:{{ owntracks_https_port }}/join/
-{% endif %}
-    - OpenWebRX+ spectrum:
-        icon: mdi-sine-wave
-        description: Web SDR waterfall for an RTL-SDR (RF/interference check)
-        href: https://{{ obcell_link_host }}:6443
-        siteMonitor: http://127.0.0.1:8073
-    - Radio into Intercom:
-        icon: mdi-radio-tower
-        description: Whatever OpenWebRX is tuned to, in every Intercom line named "Radio"
-        widget:
-          type: iframe
-          name: radiofeed
-          src: /radio/
-          classes: h-16
-          allowScrolling: "no"
     - RTL-SDR receiver:
         icon: mdi-antenna
         description: RTL2832U + R820T dongle · ~24 MHz-1.7 GHz (not {{ cell_label }}) · opened by OpenWebRX
@@ -114,6 +114,20 @@
               query: sum(openwebrx_users) or vector(0)
             - label: Receiver up
               query: max(up{job="openwebrx"}) or vector(0)
+    - OpenWebRX+ spectrum:
+        icon: mdi-sine-wave
+        description: Web SDR waterfall for an RTL-SDR (RF/interference check)
+        href: https://{{ obcell_link_host }}:6443
+        siteMonitor: http://127.0.0.1:8073
+    - Radio into Intercom:
+        icon: mdi-radio-tower
+        description: Whatever OpenWebRX is tuned to, in every Intercom line named "Radio"
+        widget:
+          type: iframe
+          name: radiofeed
+          src: /radio/
+          classes: h-16
+          allowScrolling: "no"
 
 - Monitoring:
     - Obcell health:

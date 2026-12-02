@@ -25,6 +25,10 @@
     mode: "0775"
   loop: ["", caddy, rtmps-relay, graphics, data, data/strom]
 
+- name: Source changes are counted from here (git_patched_any_changed)
+  ansible.builtin.set_fact:
+    git_patched_any_changed: false
+
 - name: Open Live + Studio source (v0.8.0 + local patches)
   ansible.builtin.include_tasks: ../../common/tasks/git_patched.yml
   vars:
@@ -34,7 +38,7 @@
     owner: "{{ obcell_user }}"
     patches: "{{ src_repo.patches | map('regex_replace', '^', role_path ~ '/files/patches/') | list }}"
   loop:
-    - {repo: "https://github.com/Eyevinn/open-live.git", dir: open-live, version: v0.8.0, patches: [open-live-trusted-hosts.patch]}
+    - {repo: "https://github.com/Eyevinn/open-live.git", dir: open-live, version: v0.8.0, patches: [open-live-trusted-hosts.patch, open-live-trusted-hosts-wildcard.patch]}
     - {repo: "https://github.com/Eyevinn/open-live-studio.git", dir: open-live-studio, version: v0.8.0, patches: [open-live-studio-local-font.patch]}
   loop_control:
     loop_var: src_repo
@@ -42,7 +46,7 @@
 
 - name: Remember whether the sources changed (rebuild images)
   ansible.builtin.set_fact:
-    openlive_rebuild: "{{ openlive_rebuild | default(false) or git_patched_changed }}"
+    openlive_rebuild: "{{ openlive_rebuild | default(false) or git_patched_any_changed }}"
 
 - name: Studio fonts (IBM Plex Mono, SIL OFL; served locally instead of Google Fonts)
   ansible.builtin.copy:

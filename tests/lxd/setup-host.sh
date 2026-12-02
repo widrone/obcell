@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepare a TEST machine (not an Obcell box) for tests/matrix.sh. Safe to re-run.
+# Prepare a test machine (the dev box obcell, or any LXD host; never the reference Obcell) for tests/matrix.sh. Safe to re-run.
 #   - LXD from the snap, initialised with a dir storage pool and the lxdbr0 bridge
 #   - your user in the lxd group
 #   - checks: CPUs, RAM, disk, the Docker-vs-LXD forwarding problem

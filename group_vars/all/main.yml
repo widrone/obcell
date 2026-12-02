@@ -146,6 +146,31 @@ owntracks_funnel_port: 10000                    # Funnel only offers 443, 8443 a
 owntracks_funnel_local_port: 8084               # Caddy's plain-HTTP listener on 127.0.0.1 that Funnel forwards to
 owntracks_recorder_port: 8083                   # the Recorder itself, 127.0.0.1 only
 
+# Crew onboarding (roles/crew): the dashboard at https://<name>/crew/ (operator login) adds and removes the
+# people who contribute signals; each gets a personal page at /crew/p/<token> (no login, the token is the key).
+crew_enabled: true                              # needs openlive_enabled
+crew_unit: obcell-crew
+crew_port: 9105                                 # 127.0.0.1 only; Caddy is the front door
+crew_srt_ports: [9010, 9049]                    # one SRT listener (UDP) per camera operator, open while the production is live
+crew_max_mixer_inputs: 16
+# Talk bridge (roles/intercom, container talk-bridge): crew talk on Intercom lines from their crew page on any
+# network. The SFU can't be reached from outside, so the bridge does WebRTC with the browser and joins the line locally.
+talk_bridge_enabled: "{{ crew_enabled | bool and intercom_enabled | bool }}"
+talk_bridge_port: 9106                          # 127.0.0.1 only; the crew service is its only caller
+
+# Cloudflare Tunnel (roles/tunnel): crew reach their pages, guest links, talkback and OwnTracks from any network,
+# without Tailscale and with nothing on the box listening on the internet. cloudflared connects out to Cloudflare
+# and forwards to a Caddy site on 127.0.0.1 that only serves the token-gated crew paths. Media (WebRTC) does not go
+# through the tunnel: it uses STUN, or Cloudflare's TURN relay when a TURN key is in secrets/<host>/.
+tunnel_enabled: false
+tunnel_mode: quick                              # quick: random *.trycloudflare.com name, new on every restart, no account
+                                                # named: your own name; put the tunnel token in secrets/<host>/cloudflare_tunnel_token
+tunnel_hostname: ""                             # named: the public hostname routed to this tunnel in Cloudflare (e.g. crew.example.com)
+tunnel_unit: obcell-tunnel
+tunnel_local_port: 8095                         # Caddy's public site (plain HTTP, 127.0.0.1 only) that cloudflared forwards to
+tunnel_metrics_port: 20241                      # cloudflared metrics, 127.0.0.1 only; /quicktunnel tells the crew service the quick name
+tunnel_turn_ttl: 86400                          # lifetime of the TURN credentials handed to browsers and the talk bridge (s)
+
 # Authelia operator logins. Password hashes are generated into secrets/<host>/ on first run.
 authelia_users:
   - name: operator

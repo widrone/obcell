@@ -37,23 +37,23 @@
 <body><div class="slide">
   <div class="kicker">03 / 05 · Remote production</div>
   <h1>A TV gallery on the same box</h1>
-  <div class="sub">Two browser guests and two pulled feeds into a software vision mixer, plus talkback. No apps to install.</div>
+  <div class="sub">Guests, cameras and pulled feeds into a software vision mixer, plus talkback. One form sets up the show.</div>
 
   <div class="flow">
     <!-- inputs -->
-    <div class="node accent" style="grid-column:1;grid-row:1"><div class="t">Guest 1</div><div class="d">Any browser with a camera</div></div>
+    <div class="node accent" style="grid-column:1;grid-row:1"><div class="t">Guests</div><div class="d">Any browser · their own link</div></div>
     <div class="conn" style="grid-column:2;grid-row:1"><div class="arrow accent"><span class="lbl">WebRTC · WHIP</span></div></div>
-    <div class="node accent" style="grid-column:1;grid-row:2"><div class="t">Guest 2</div><div class="d">Invite link, no login</div></div>
-    <div class="conn" style="grid-column:2;grid-row:2"><div class="arrow accent"><span class="lbl">WebRTC · WHIP</span></div></div>
-    <div class="node" style="grid-column:1;grid-row:3"><div class="t">Feed 1</div><div class="d">Pulled from an RTMPS URL</div></div>
-    <div class="conn" style="grid-column:2;grid-row:3"><div class="arrow"><span class="lbl">ffmpeg remux → SRT</span><span class="lbl below">:9001 · encrypted</span></div></div>
-    <div class="node" style="grid-column:1;grid-row:4"><div class="t">Feed 2</div><div class="d">Pulled from an RTMPS URL</div></div>
-    <div class="conn" style="grid-column:2;grid-row:4"><div class="arrow"><span class="lbl">ffmpeg remux → SRT</span><span class="lbl below">:9002 · encrypted</span></div></div>
+    <div class="node accent" style="grid-column:1;grid-row:2"><div class="t">Camera operators</div><div class="d">Encoder, phone, OBS or Larix</div></div>
+    <div class="conn" style="grid-column:2;grid-row:2"><div class="arrow accent"><span class="lbl">SRT · WHIP</span><span class="lbl below">own port + passphrase</span></div></div>
+    <div class="node" style="grid-column:1;grid-row:3"><div class="t">Pulled feeds</div><div class="d">Two RTMPS URLs</div></div>
+    <div class="conn" style="grid-column:2;grid-row:3"><div class="arrow"><span class="lbl">ffmpeg remux → SRT</span><span class="lbl below">:9001 · :9002</span></div></div>
+    <div class="node dark" style="grid-column:1;grid-row:4"><div class="t">Crew dashboard</div><div class="d">One form: show, lines, roster</div></div>
+    <div class="conn" style="grid-column:2;grid-row:4"><div class="arrow"><span class="lbl">sets it all up</span><span class="lbl below">and goes live</span></div></div>
 
     <!-- mixer -->
     <div class="node dark mixer">
       <div class="t">Open Live + Strom</div>
-      <div class="d">GStreamer vision mixer · compositing on the Intel iGPU</div>
+      <div class="d">GStreamer vision mixer · compositing on the Radeon iGPU</div>
       <div class="pgm">
         <img src="lower-third.png" alt="">
         <span class="rec">PGM</span><span class="fmt">1280×720 · 25p</span>
@@ -77,15 +77,15 @@
   <div class="band">
     <div class="node teal">
       <div class="t">Open Intercom</div>
-      <div class="d">Symphony Media Bridge SFU · lines for crew and producer · guests join from a shared link, no login · a <b style="color:var(--teal)">Radio line</b> carries whatever OpenWebRX is tuned to, always on</div>
+      <div class="d">Lines per show, made by the crew dashboard · a <b style="color:var(--teal)">Radio line</b> carries whatever OpenWebRX is tuned to · remote crew talk from their own page through the <b style="color:var(--teal)">talk bridge</b></div>
     </div>
     <div class="node">
-      <div class="t">One front door</div>
-      <div class="d">HTTPS everywhere (browsers insist, for cameras and mics) · Authelia single sign-on · guest routes allow-listed · Tailscale for remote crew</div>
+      <div class="t">Crew from any network</div>
+      <div class="d">Personal pages, guest joins, encoders and talkback through a Cloudflare Tunnel · outbound only, nothing open to the internet · the team uses Tailscale + one login</div>
     </div>
   </div>
 
-  <div class="footnote note">Field note: the "frozen guest" bug was an <b>empty USB hub</b> waking itself up about <i>200,000 times a second</i>. It has since been told to stay awake.</div>
+  <div class="footnote note">Field note: stopping a show quietly <b>cancels every guest invite</b>. The crew dashboard now hands out new ones, <i>and the guest's own link stays the same.</i></div>
 
-  <div class="footer"><span><b>Obcell</b> · private 4G/5G cell + remote production</span><span>November 2026</span></div>
+  <div class="footer"><span><b>Obcell</b> · private 4G/5G cell + remote production</span><span>December 2026</span></div>
 </div></body></html>

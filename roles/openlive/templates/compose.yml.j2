@@ -92,7 +92,7 @@ services:
       SRT_PUBLIC_HOST: {{ obcell_lan_ip }}
       # LAN + tailnet: WHIP callback URLs use the host the production was activated from, limited to
       # these names (needs the local TRUSTED_HOSTS patch in open-live/src/main.ts).
-      TRUSTED_HOSTS: {{ obcell_names | join(',') }}
+      TRUSTED_HOSTS: {{ (obcell_names + tunnel_trusted_hosts) | join(',') }}
       # Keeps the Strom port-lease owner id it had when PUBLIC_BASE_URL was https://{{ obcell_mdns_name }}.
       STROM_PORT_LEASE_CLIENT_ID: {{ obcell_mdns_name }}
       CORS_ORIGIN: {{ obcell_names | obcell_urls(7443) | join(',') }}

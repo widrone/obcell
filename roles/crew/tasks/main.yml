@@ -1,0 +1,67 @@
+# Crew onboarding (127.0.0.1:{{ crew_port }}): dashboard at https://<name>/crew/ behind the operator login,
+# personal pages at https://<name>/crew/p/<token> without one. Talks to Open Live, Intercom and OwnTracks
+# on this host only. Its data (people, SRT passphrases, invite tokens) is the SQLite file in /var/lib/{{ crew_unit }}.
+- name: Crew needs Open Live
+  ansible.builtin.assert:
+    that: openlive_enabled | bool
+    fail_msg: crew_enabled needs openlive_enabled (Open Live holds the sources and guest invites, Caddy is the front door)
+    quiet: true
+
+- name: qrencode (QR codes on the crew pages)
+  ansible.builtin.apt:
+    name: qrencode
+
+- name: Service user
+  ansible.builtin.user:
+    name: "{{ crew_unit }}"
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Program and config directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "/opt/{{ crew_unit }}", group: root, mode: "0755"}
+    - {path: "/etc/{{ crew_unit }}", group: "{{ crew_unit }}", mode: "0750"}
+
+- name: crew.py
+  ansible.builtin.copy:
+    src: crew.py
+    dest: "/opt/{{ crew_unit }}/crew.py"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart crew
+
+# Holds secrets: the OwnTracks post URL and path, the Intercom manager API key, and the Cloudflare TURN key if set.
+- name: Config
+  ansible.builtin.template:
+    src: config.json.j2
+    dest: "/etc/{{ crew_unit }}/config.json"
+    owner: root
+    group: "{{ crew_unit }}"
+    mode: "0640"
+  diff: false
+  notify: Restart crew
+
+- name: Service unit
+  ansible.builtin.template:
+    src: crew.service.j2
+    dest: "/etc/systemd/system/{{ crew_unit }}.service"
+    mode: "0644"
+  register: service_unit
+  notify: Restart crew
+
+# In check mode a new unit file is not written yet, so there is nothing to start.
+- name: Service running
+  when: not (ansible_check_mode and service_unit is changed)
+  ansible.builtin.systemd:
+    name: "{{ crew_unit }}"
+    enabled: true
+    state: started
+    daemon_reload: true

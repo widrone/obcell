@@ -4,7 +4,7 @@
 #   idempotent  site.yml again must report changed=0
 #   radio       tests/lxd/radio-smoke.sh: gNB NG Setup, srsUE end to end
 # Results: tests/.work/results/<UTC time>/summary.md (+ logs per release); "latest" links to the newest.
-# Run it on a test machine set up with tests/lxd/setup-host.sh, never on an Obcell box.
+# Run it on the dev box (obcell) or another machine set up with tests/lxd/setup-host.sh, never on the reference Obcell.
 #
 #   tests/matrix.sh [options] [RELEASE...]        default releases: 22.04 24.04 26.04
 #     --controller inside   (default) each container bootstraps Ansible and installs itself,

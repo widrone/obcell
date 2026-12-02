@@ -5,7 +5,11 @@
     owner: "{{ obcell_user }}"
     group: "{{ obcell_user }}"
     mode: "0775"
-  loop: ["", radio-bridge]
+  loop: ["", radio-bridge, talk-bridge]
+
+- name: Source changes are counted from here (git_patched_any_changed)
+  ansible.builtin.set_fact:
+    git_patched_any_changed: false
 
 - name: Intercom manager + frontend source (pinned)
   ansible.builtin.include_tasks: ../../common/tasks/git_patched.yml
@@ -24,7 +28,7 @@
 
 - name: Remember whether the sources changed
   ansible.builtin.set_fact:
-    intercom_rebuild: "{{ intercom_rebuild | default(false) or git_patched_changed }}"
+    intercom_rebuild: "{{ intercom_rebuild | default(false) or git_patched_any_changed }}"
 
 - name: Secret files (.env, CREDENTIALS.txt; diff hidden)
   ansible.builtin.template:
@@ -74,11 +78,21 @@
     comment_end_string: "#]"
   register: bridge_script
 
-- name: Stack up (SFU, manager, web app, radio bridge)
+- name: Talk bridge (crew talk on Intercom lines from any network)
+  ansible.builtin.copy:
+    src: "talk-bridge/{{ item }}"
+    dest: "{{ obcell_home }}/intercom/talk-bridge/{{ item }}"
+    owner: "{{ obcell_user }}"
+    group: "{{ obcell_user }}"
+    mode: "0644"
+  loop: [Dockerfile, requirements.txt, talk_bridge.py]
+  register: talk_files
+
+- name: Stack up (SFU, manager, web app, radio bridge, talk bridge)
   community.docker.docker_compose_v2:
     project_src: "{{ obcell_home }}/intercom"
     state: present
-    build: "{{ 'always' if (intercom_rebuild or bridge_files is changed or bridge_script is changed) else 'policy' }}"
+    build: "{{ 'always' if (intercom_rebuild or bridge_files is changed or bridge_script is changed or talk_files is changed) else 'policy' }}"
 
 - name: Seed productions (created only if no production with that name exists)
   ansible.builtin.include_tasks: seed.yml

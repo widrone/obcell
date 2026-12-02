@@ -1,0 +1,5 @@
+- name: Restart crew
+  ansible.builtin.systemd:
+    name: "{{ crew_unit }}"
+    state: restarted
+    daemon_reload: true

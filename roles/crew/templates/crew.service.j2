@@ -1,0 +1,19 @@
+[Unit]
+Description=Obcell crew onboarding (127.0.0.1:{{ crew_port }}, https://<name>/crew/)
+After=network.target docker.service
+
+[Service]
+User={{ crew_unit }}
+Group={{ crew_unit }}
+Environment=CREW_CONFIG=/etc/{{ crew_unit }}/config.json
+ExecStart=/usr/bin/python3 -I /opt/{{ crew_unit }}/crew.py
+StateDirectory={{ crew_unit }}
+StateDirectoryMode=0700
+Restart=on-failure
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

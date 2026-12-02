@@ -53,6 +53,15 @@ One Authelia login covers everything except Intercom guests.
 | Radio into Intercom (OpenWebRX → WHIP) | `~/intercom/radio-bridge/radio_bridge.py` (service `radio-bridge` in `~/intercom/compose.yml`) |
 | On-air control + unit-state metrics | source `~/monitoring/{{ control_unit }}/control.py`, installed copy `/opt/{{ control_unit }}/` (user `{{ control_user }}`, may only start/stop {{ gnb_unit }}) |
 | Open5GS | `/etc/open5gs/*.yaml`, subscribers in MongoDB (host, port 27017) |
+{% if crew_enabled %}
+| Crew onboarding + quick productions | `/opt/{{ crew_unit }}/crew.py` (service `{{ crew_unit }}`, 127.0.0.1:{{ crew_port }}), people and links in `/var/lib/{{ crew_unit }}/crew.db` (mode 600: SRT passphrases, invite tokens) |
+{% endif %}
+{% if talk_bridge_enabled %}
+| Talk bridge (crew talkback from any network) | `~/intercom/talk-bridge/talk_bridge.py` (service `talk-bridge` in `~/intercom/compose.yml`, 127.0.0.1:{{ talk_bridge_port }}) |
+{% endif %}
+{% if tunnel_enabled %}
+| Cloudflare Tunnel | service `{{ tunnel_unit }}` (cloudflared, {{ tunnel_mode }}), target: the public Caddy site on 127.0.0.1:{{ tunnel_local_port }} in the Caddyfile |
+{% endif %}
 | Slides | `~/presentation/NN-*.html` + `style.css` |
 | Local source patches | `~/obcell/patches/` |
 | Backups | `~/obcell-backups/` (`obcell backup`) |
@@ -72,6 +81,31 @@ CPU layout: not pinned (`cpu_pinning: false`); the gNB and the containers share 
 **Health check:** `obcell status`. Homepage's *Obcell health* tile shows firing alerts and services that are down. Click it for Grafana's alert list. The rules are in `prometheus/rules/obcell.yml`; nothing is sent to phones yet.
 
 **Cell on/off:** use the Homepage *{{ cell_label }} on-air control* tile, or `obcell onair` / `obcell offair`.
+{% if crew_enabled %}
+
+**Start a production in one step:** open the Homepage *Crew* tile (`https://{{ obcell_link_host }}/crew/`), then *Quick production*.
+1. Name it, keep or change the Intercom lines (a line called *Radio* gets the radio feed), and paste the people, one per line:
+   `Name, guest` · `Name, camera` (SRT encoder) · `Name, camera phone` (browser) · `Name, director` (any other word = production staff
+   with that position). An optional third field sets the two-letter OwnTracks tracker ID.
+2. *Create production* makes the Open Live production, an Intercom production with those lines, everyone's personal page, and goes live.
+3. Send each person their link (*Page & QR*). Guests get the join button; camera operators their SRT address or camera page plus
+   the Intercom lines; staff the Intercom lines and a Studio link. Everyone gets the OwnTracks setup.
+4. Switching and graphics are in Open Live Studio (*Studio* button). *Stop* / *Go live* toggle the production from the dashboard.
+5. *End* removes everyone (their links die), deletes the Open Live production, and deletes the Intercom production if the
+   dashboard made it.
+
+Go live from the name the guests will use: the LAN IP counts as `{{ obcell_mdns_name }}` (see *Open Live guest links* below).
+{% endif %}
+{% if tunnel_enabled %}
+
+**Crew from any network (Cloudflare Tunnel, {{ tunnel_mode }}):** personal pages also work at the tunnel's public name, without
+Tailscale or the root CA. The dashboard shows the name{{ ' (a quick tunnel gets a new one on every restart, and links sent before stop working)' if tunnel_mode == 'quick' else ': https://' ~ tunnel_hostname }}, and *Page & QR* hands out the public link.
+- Through the tunnel: personal pages, the guest join, phone cameras, **encoder** camera operators (OBS/Larix over WHIP, URL and
+  Bearer token on their page), OwnTracks, and talkback on the personal page (through the talk bridge).
+- Not through it: SRT (UDP), the Intercom web app, and every dashboard (they stay LAN and tailnet).
+- Media is WebRTC with STUN; phones on some mobile networks need TURN, which is not set up for Open Live yet.
+- Status: `systemctl status {{ tunnel_unit }}`; the quick name: `curl -s 127.0.0.1:{{ tunnel_metrics_port }}/quicktunnel`.
+{% endif %}
 
 **Edit the front door:**
 1. Edit `~/openlive/caddy/Caddyfile` (any editor; the directory is mounted).
@@ -130,6 +164,7 @@ CPU layout: not pinned (`cpu_pinning: false`); the gNB and the containers share 
 
 The patches:
 - `open-live-trusted-hosts.patch`: lets Open Live serve LAN and tailnet without `PUBLIC_BASE_URL` (it uses `TRUSTED_HOSTS`).
+- `open-live-trusted-hosts-wildcard.patch`: lets a `TRUSTED_HOSTS` entry `*.example.com` trust every name under it (the Cloudflare quick tunnel's random `*.trycloudflare.com` name).
 - `open-live-studio-local-font.patch`: serves IBM Plex Mono from `public/fonts/` (untracked, kept by git) instead of Google Fonts.
 
 **Backups:** run `obcell backup` after any change you'd hate to redo.

@@ -1,0 +1,71 @@
+# Cloudflare Tunnel: cloudflared connects out to Cloudflare and forwards https://<tunnel name>/ to Caddy's public
+# site on 127.0.0.1:{{ tunnel_local_port }}, which only serves the token-gated crew paths (see the Caddyfile).
+# Nothing listens on the internet. The crew service learns the public name from cloudflared (quick) or its config.
+- name: Tunnel settings make sense
+  ansible.builtin.assert:
+    that:
+      - tunnel_mode in ['quick', 'named']
+      - tunnel_mode == 'quick' or (tunnel_hostname | length > 0 and cloudflare_tunnel_token | length > 0)
+      - openlive_enabled | bool
+    fail_msg: >-
+      tunnel_mode must be quick or named. A named tunnel needs tunnel_hostname and the token in
+      secrets/{{ inventory_hostname }}/cloudflare_tunnel_token. The public site needs openlive_enabled (Caddy).
+    quiet: true
+
+- name: Cloudflare apt key
+  ansible.builtin.command:
+    cmd: curl -fsSL -o /usr/share/keyrings/cloudflare-main.gpg https://pkg.cloudflare.com/cloudflare-main.gpg
+    creates: /usr/share/keyrings/cloudflare-main.gpg
+
+# Cloudflare publishes one suite ("any") for every release.
+- name: cloudflared apt repository
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/cloudflared.list
+    mode: "0644"
+    content: |
+      deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main
+  register: cf_repo
+
+- name: cloudflared package
+  ansible.builtin.apt:
+    name: cloudflared
+    update_cache: "{{ cf_repo is changed }}"
+
+- name: Config directory
+  ansible.builtin.file:
+    path: "/etc/{{ tunnel_unit }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# Read by systemd (root) before it drops to the dynamic user, so it can stay root-only.
+- name: Tunnel token
+  ansible.builtin.copy:
+    dest: "/etc/{{ tunnel_unit }}/env"
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      TUNNEL_TOKEN={{ cloudflare_tunnel_token }}
+  no_log: true
+  when: tunnel_mode == 'named'
+  diff: false
+  notify: Restart tunnel
+
+- name: Service unit
+  ansible.builtin.template:
+    src: tunnel.service.j2
+    dest: "/etc/systemd/system/{{ tunnel_unit }}.service"
+    mode: "0644"
+  register: service_unit
+  notify: Restart tunnel
+
+# In check mode a new unit file is not written yet, so there is nothing to start.
+- name: Service running
+  when: not (ansible_check_mode and service_unit is changed)
+  ansible.builtin.systemd:
+    name: "{{ tunnel_unit }}"
+    enabled: true
+    state: started
+    daemon_reload: true
