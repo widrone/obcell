@@ -5,14 +5,17 @@ There are two kinds of tests, and they run in different places:
 | Test | Where | Time |
 |---|---|---|
 | Quick checks: ansible-lint, syntax check, filter unit tests, shellcheck | GitHub Actions on every push ([`.github/workflows/checks.yml`](../.github/workflows/checks.yml)), or locally | minutes |
-| Full install matrix: `tests/matrix.sh` | a **test machine** with LXD | ~1–3 h per release the first time (the OCUDU gNB compiles), much less on re-runs |
+| Full install matrix: `tests/matrix.sh` | the **dev box** (`obcell`), or any machine with LXD | ~1–3 h per release the first time (the OCUDU gNB compiles), much less on re-runs |
 | Drift check of a real Obcell: `ansible-playbook site.yml --limit <Obcell> --check --diff` | the Obcell, read-only | minutes |
 
-Never run the full matrix on an Obcell box. The reference Obcell, for example, has 4 threads and is a live Obcell.
+The dev box `obcell` (Ryzen 3 5300GE, 8 threads, 14 GB, 466 GB disk) is an Obcell itself and is where the
+repo is developed: deploy your branch to it and run the matrix there, one release at a time. Never run the
+matrix on the reference Obcell (4 threads, a live Obcell). An earlier rule kept all builds on a separate test
+machine; it came from slower hardware and is gone.
 
 ## The test machine
 
-Any Linux box with snapd, sudo, and ideally 8+ CPU threads, 16+ GB RAM and 100+ GB free
+Normally the dev box. Otherwise any Linux box with snapd, sudo, and ideally 8+ CPU threads, 16+ GB RAM and 100+ GB free
 disk. Each release container is limited to 8 GiB RAM by default (`OBCELL_TEST_MEM`) and uses
 about 25 GB of disk.
 

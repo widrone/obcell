@@ -148,12 +148,12 @@ ansible-playbook reset.yml --limit <host> -e obcell_reset_confirm=<host>   # do 
 
 ## Testing changes
 
-Changes are tested in throw-away LXD containers on a separate **test machine**, never on a
-Obcell box. One command installs the whole Obcell on each Ubuntu release, checks it twice, and
+Changes are developed on the **dev box** (`obcell`) and tested there in throw-away LXD containers,
+never on the reference Obcell. One command installs the whole Obcell on each Ubuntu release, checks it twice, and
 brings up a virtual cell with a virtual phone:
 
 ```bash
-tests/lxd/setup-host.sh        # once, on the test machine
+tests/lxd/setup-host.sh        # once, on the dev box (or any machine with LXD)
 tests/matrix.sh                # 22.04, 24.04 and 26.04; results in tests/.work/results/latest/summary.md
 ```
 

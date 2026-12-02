@@ -19,6 +19,7 @@ Open work, one file per task, written so that a person or an agent can pick it u
 | 013 | [Upgrade MongoDB and Node.js on the reference Obcell](013-reference-eol-upgrade.md) | reference Obcell | **yes** (its subscriber database) | 009 |
 | 014 | [Run the Open5GS WebUI on Node.js 26](014-webui-node26.md) | test machine | no | 009 |
 | 015 | [Upstream WebUI access-control fixes, private .env](015-webui-upstream-fixes.md) | test machine, reference Obcell | **yes** (source choice, apply) | 014 |
+| 016 | [MongoDB 8.0 refuses Ubuntu 26.04's own kernels](016-mongodb-kernel-2604.md) | anywhere | **yes** (which fix) | 004 |
 
 ## Format
 
@@ -29,7 +30,7 @@ Each file starts with a small header, then fixed sections:
 id: 003
 title: Make the Obcell install on Ubuntu 24.04
 status: todo          # todo | in-progress | blocked | done
-where: test machine   # test machine | reference Obcell | anywhere
+where: dev box        # dev box (obcell) | test machine | reference Obcell | anywhere
 needs_human: no       # yes = stop and ask at the point the task names
 depends_on: [002]
 ---

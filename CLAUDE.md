@@ -11,10 +11,14 @@ file holds the rules and working notes for agents.
    - Never run `obcell onair` or `obcell boot-onair on`, and never set `gnb_start_at_boot: true`.
    - The only gNBs you may start are inside LXD test containers with the ZeroMQ radio,
      through `tests/lxd/radio-smoke.sh`, which checks that for you.
-2. **Real Obcells are read-only for you.** That means the reference Obcell and every host in
-   your inventory (`inventory/`).
+2. **Real Obcells are read-only for you, except the dev box.** That means the reference Obcell and every
+   other host in your inventory (`inventory/`).
    - Only `--check --diff` and `verify.yml` are allowed, unless the human explicitly asks
      you to apply something in this conversation.
+   - **The dev box `obcell`** (HP ProDesk 405 G8, Ubuntu 26.04) is where this repo is developed. There you
+     may deploy your branch (`site.yml`, also with `--tags`), run `verify.yml` and the LXD tests. Its data
+     (SIM subscribers, productions, crew) is still the human's: ask before deleting what you didn't create.
+     It has a real SDR, so rule 1 applies to it in full.
    - Never run `site.yml`, `restore.yml`, `reset.yml` or `upgrade.yml` against a real Obcell on your own.
      `reset.yml --check` and `upgrade.yml --check` (previews) are fine. On a real Obcell only a human passes
      `obcell_reset_confirm`; in LXD test containers you may.
@@ -26,7 +30,8 @@ file holds the rules and working notes for agents.
    - Tasks that handle secrets use `no_log: true` or `diff: false`.
    - The only key material allowed in git is the public 3GPP test SIM in
      `tests/lxd/group_vars/obcell.yml`.
-4. **Long builds only on the test machine** (`tests/matrix.sh`), never on an Obcell box.
+4. **Long builds and the test matrix run on the dev box** (`obcell`, `tests/matrix.sh`) or any other machine
+   with LXD, never on the reference Obcell. On the dev box run one release at a time (14 GB RAM).
 5. **Git.**
    - Work on a branch and keep commits small, with messages that say why.
    - Don't push, force-push or rewrite history unless asked.
@@ -55,7 +60,7 @@ ansible-playbook --syntax-check site.yml verify.yml restore.yml reset.yml upgrad
 python3 -m unittest discover -s tests/unit    # filter plugin tests
 shellcheck -S warning -x bootstrap.sh install.sh tests/matrix.sh tests/lxd/*.sh
 
-tests/lxd/setup-host.sh                       # once per test machine
+tests/lxd/setup-host.sh                       # once per test machine (the dev box, or any LXD host)
 tests/matrix.sh [--parallel] [--fresh] [RELEASE...]   # full install tests; read tests/.work/results/latest/summary.md
 tests/lxd/run.sh 24.04 shell                  # poke around inside a test container
 tests/lxd/radio-smoke.sh 24.04                # NG Setup + UE end to end (ZeroMQ only)
