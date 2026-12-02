@@ -115,6 +115,42 @@
         label: "{{ item.url }}"
       when: crew_enabled | bool
 
+    - name: Talk bridge answers (crew talkback from any network)
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ talk_bridge_port }}/health"
+      when: talk_bridge_enabled | bool
+
+    - name: Cloudflare Tunnel running
+      ansible.builtin.command: systemctl is-active {{ tunnel_unit }}
+      changed_when: false
+      when: tunnel_enabled | bool
+
+    - name: Quick tunnel has a public name
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ tunnel_metrics_port }}/quicktunnel"
+        return_content: true
+      register: quick_name
+      failed_when: not ((quick_name.content | from_json).hostname | default('') is search('\\.trycloudflare\\.com$'))
+      when: tunnel_enabled | bool and tunnel_mode == 'quick'
+
+    # The tunnel's target: the internet must get the token-gated paths only, never a dashboard or an API.
+    - name: Public site serves only token-gated paths
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ tunnel_local_port }}{{ item.path }}"
+        headers: "{{ item.headers | default({}) }}"
+        follow_redirects: none
+        status_code: "{{ item.status }}"
+      loop:
+        - {path: /, status: [404]}
+        - {path: /crew/, status: [404]}
+        - {path: /crew/, status: [404], headers: {Remote-User: operator}}
+        - {path: /api/v1/productions, status: [404]}
+        - {path: /crew/p/not-a-valid-token-0000000000, status: [404]}
+        - {path: /guest/, status: [200]}
+      loop_control:
+        label: "{{ item.path }}{{ ' (forged login header)' if item.headers is defined else '' }}"
+      when: tunnel_enabled | bool
+
     - name: Subscribers provisioned
       ansible.builtin.command: mongosh --quiet open5gs --eval 'print(db.subscribers.countDocuments())'
       environment: {HOME: /root}

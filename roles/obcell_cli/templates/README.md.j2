@@ -56,6 +56,12 @@ One Authelia login covers everything except Intercom guests.
 {% if crew_enabled %}
 | Crew onboarding + quick productions | `/opt/{{ crew_unit }}/crew.py` (service `{{ crew_unit }}`, 127.0.0.1:{{ crew_port }}), people and links in `/var/lib/{{ crew_unit }}/crew.db` (mode 600: SRT passphrases, invite tokens) |
 {% endif %}
+{% if talk_bridge_enabled %}
+| Talk bridge (crew talkback from any network) | `~/intercom/talk-bridge/talk_bridge.py` (service `talk-bridge` in `~/intercom/compose.yml`, 127.0.0.1:{{ talk_bridge_port }}) |
+{% endif %}
+{% if tunnel_enabled %}
+| Cloudflare Tunnel | service `{{ tunnel_unit }}` (cloudflared, {{ tunnel_mode }}), target: the public Caddy site on 127.0.0.1:{{ tunnel_local_port }} in the Caddyfile |
+{% endif %}
 | Slides | `~/presentation/NN-*.html` + `style.css` |
 | Local source patches | `~/obcell/patches/` |
 | Backups | `~/obcell-backups/` (`obcell backup`) |
@@ -89,6 +95,16 @@ CPU layout: not pinned (`cpu_pinning: false`); the gNB and the containers share 
    dashboard made it.
 
 Go live from the name the guests will use: the LAN IP counts as `{{ obcell_mdns_name }}` (see *Open Live guest links* below).
+{% endif %}
+{% if tunnel_enabled %}
+
+**Crew from any network (Cloudflare Tunnel, {{ tunnel_mode }}):** personal pages also work at the tunnel's public name, without
+Tailscale or the root CA. The dashboard shows the name{{ ' (a quick tunnel gets a new one on every restart, and links sent before stop working)' if tunnel_mode == 'quick' else ': https://' ~ tunnel_hostname }}, and *Page & QR* hands out the public link.
+- Through the tunnel: personal pages, the guest join, phone cameras, **encoder** camera operators (OBS/Larix over WHIP, URL and
+  Bearer token on their page), OwnTracks, and talkback on the personal page (through the talk bridge).
+- Not through it: SRT (UDP), the Intercom web app, and every dashboard (they stay LAN and tailnet).
+- Media is WebRTC with STUN; phones on some mobile networks need TURN, which is not set up for Open Live yet.
+- Status: `systemctl status {{ tunnel_unit }}`; the quick name: `curl -s 127.0.0.1:{{ tunnel_metrics_port }}/quicktunnel`.
 {% endif %}
 
 **Edit the front door:**
@@ -148,6 +164,7 @@ Go live from the name the guests will use: the LAN IP counts as `{{ obcell_mdns_
 
 The patches:
 - `open-live-trusted-hosts.patch`: lets Open Live serve LAN and tailnet without `PUBLIC_BASE_URL` (it uses `TRUSTED_HOSTS`).
+- `open-live-trusted-hosts-wildcard.patch`: lets a `TRUSTED_HOSTS` entry `*.example.com` trust every name under it (the Cloudflare quick tunnel's random `*.trycloudflare.com` name).
 - `open-live-studio-local-font.patch`: serves IBM Plex Mono from `public/fonts/` (untracked, kept by git) instead of Google Fonts.
 
 **Backups:** run `obcell backup` after any change you'd hate to redo.

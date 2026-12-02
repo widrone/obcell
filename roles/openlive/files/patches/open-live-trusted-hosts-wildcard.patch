@@ -1,0 +1,18 @@
+diff --git a/src/routes/productions.ts b/src/routes/productions.ts
+index 5a09d6a..62f2b77 100644
+--- a/src/routes/productions.ts
++++ b/src/routes/productions.ts
+@@ -132,7 +132,12 @@ export function resolvePublicBaseUrl(
+     hostname === '[::1]';
+ 
+   if (cfg.trustedHosts.length > 0) {
+-    if (!cfg.trustedHosts.includes(hostname)) {
++    // Local patch (Obcell): an entry "*.example.com" trusts every name under example.com (a Cloudflare
++    // quick tunnel gets a new random *.trycloudflare.com name on every restart).
++    const trusted = cfg.trustedHosts.some((h) =>
++      h.startsWith('*.') ? hostname.endsWith(h.slice(1)) && hostname.length > h.length - 1 : h === hostname,
++    );
++    if (!trusted) {
+       throw new UntrustedHostError(
+         `Request host "${hostname}" is not in the TRUSTED_HOSTS allow-list. ` +
+         'Set PUBLIC_BASE_URL or add the host to TRUSTED_HOSTS to build WHIP callback URLs.',

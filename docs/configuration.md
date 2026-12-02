@@ -91,7 +91,7 @@ changed sources trigger a rebuild. The exception is MongoDB: a box keeps its ser
 
 | Tag | Runs |
 |---|---|
-| `base docker tailscale open5gs sdr ocudu srsue Obcell openlive intercom owntracks monitoring control crew` | that role |
+| `base docker tailscale open5gs sdr ocudu srsue Obcell openlive intercom owntracks monitoring control crew tunnel` | that role |
 | `core`, `ran`, `web` | groups of roles |
 | `frontdoor` | only the Caddy sites, Homepage links, runbook table and WebUI listen address |
 | `homepage` | only the Homepage link-rewrite script |
@@ -188,7 +188,9 @@ a two-letter tracker ID.
 
 Each person's page is `https://<name>/crew/p/<token>`. No login is needed; the token is the key. Removing
 the person revokes the invite and deletes the Open Live source, which kills the page. Guest invites last at
-most 7 days; **Renew invite** on the person's page makes a new one. The data lives in
+most 7 days; **Renew invite** on the person's page makes a new one. Open Live revokes a production's invites when it
+stops (Stop, End, or an Open Live restart); **Go live** and opening a personal page give those people new ones.
+Their personal page link stays the same, but an encoder's Bearer token changes. The data lives in
 `/var/lib/obcell-crew/crew.db` (mode 600; it holds SRT passphrases and invite tokens).
 
 The dashboard creates and deletes Intercom productions with the manager's API key (`smb_apikey`), which is
@@ -203,3 +205,49 @@ Pages, invites and SRT ports work on the LAN and the tailnet. Phones need the Ob
 | `crew_port` | `9105` | 127.0.0.1 only |
 | `crew_srt_ports` | `[9010, 9049]` | one per SRT camera operator |
 | `crew_max_mixer_inputs` | `16` | `video_in_0` … `video_in_15` |
+
+## Cloudflare Tunnel (crew from any network)
+
+`tunnel_enabled: true` lets guests, camera operators and staff use their crew pages from any network:
+no Tailscale, no root CA to install, and nothing on the Obcell listening on the internet. cloudflared
+connects out to Cloudflare and forwards `https://<tunnel name>/` to a Caddy site on
+`127.0.0.1:tunnel_local_port`. That site serves only token-gated paths:
+
+| Path | What | Key |
+|---|---|---|
+| `/crew/p/<token>` (and `/talk`) | personal pages, talkback | the person's token |
+| `/guest/<invite>`, `/api/v1/guests/<invite>/…` | Open Live's guest page, join, WHIP, return feed | the invite token |
+| `/pub/<secret>` | OwnTracks posts | `owntracks_pub_token` |
+
+Everything else, the dashboards included, is 404. The operator dashboard stays on the LAN and tailnet.
+
+Media does not go through the tunnel (it carries HTTP only):
+
+- **Guests and phone cameras** connect to Open Live's media engine with WebRTC, using STUN to get through
+  NAT. Phones on mobile networks often need a TURN relay; Strom's TURN setting is a follow-up (task 019).
+- **Talkback:** the Intercom SFU can't be reached from outside, not even through TURN. Pages opened through
+  the tunnel talk through the **talk bridge** instead (container `talk-bridge` in `~/intercom`), which does
+  WebRTC with the browser and joins the line locally. Remote talkers show up as *Name - remote*.
+- **SRT** can't go through a tunnel. Camera operators elsewhere use the **encoder** role (OBS, Larix over WHIP).
+
+Two modes:
+
+- **Quick** (`tunnel_mode: quick`, default): a random `*.trycloudflare.com` name, no Cloudflare account. The
+  name changes every time the tunnel restarts, and links sent before then stop working. For trying it out.
+  Open Live then trusts `*.trycloudflare.com` (local patch `open-live-trusted-hosts-wildcard.patch`).
+- **Named** (`tunnel_mode: named`): your own name. In Cloudflare Zero Trust, create a tunnel, add a public
+  hostname (e.g. `crew.example.com`) with service `http://127.0.0.1:8095`, and put the tunnel token in
+  `secrets/<host>/cloudflare_tunnel_token`. Set `tunnel_hostname` to that name.
+
+Optional TURN for talkback: a Cloudflare Realtime TURN key in `secrets/<host>/cloudflare_turn_key_id` and
+`cloudflare_turn_api_token`. The crew service then hands out credentials that last `tunnel_turn_ttl`.
+
+| Setting | Default | |
+|---|---|---|
+| `tunnel_enabled` | `false` | needs `openlive_enabled` |
+| `tunnel_mode` | `quick` | `quick` or `named` |
+| `tunnel_hostname` | `""` | named tunnels |
+| `tunnel_local_port` | `8095` | Caddy's public site, 127.0.0.1 only |
+| `tunnel_metrics_port` | `20241` | cloudflared metrics, 127.0.0.1 only |
+| `tunnel_turn_ttl` | `86400` | seconds |
+| `talk_bridge_enabled` | crew + intercom | `talk_bridge_port` `9106`, 127.0.0.1 only |

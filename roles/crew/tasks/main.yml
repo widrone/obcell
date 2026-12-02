@@ -38,7 +38,7 @@
     mode: "0644"
   notify: Restart crew
 
-# Holds the OwnTracks post URL (its last part is a secret token) and the Intercom manager API key.
+# Holds secrets: the OwnTracks post URL and path, the Intercom manager API key, and the Cloudflare TURN key if set.
 - name: Config
   ansible.builtin.template:
     src: config.json.j2
@@ -54,9 +54,12 @@
     src: crew.service.j2
     dest: "/etc/systemd/system/{{ crew_unit }}.service"
     mode: "0644"
+  register: service_unit
   notify: Restart crew
 
+# In check mode a new unit file is not written yet, so there is nothing to start.
 - name: Service running
+  when: not (ansible_check_mode and service_unit is changed)
   ansible.builtin.systemd:
     name: "{{ crew_unit }}"
     enabled: true

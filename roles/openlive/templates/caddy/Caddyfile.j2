@@ -215,7 +215,9 @@ https://{{ obcell_lan_ip }}, http://{{ obcell_lan_ip }}, http://{{ obcell_mdns_n
 	redir /crew /crew/
 	handle /crew/p/* {
 		uri strip_prefix /crew
-		reverse_proxy 127.0.0.1:{{ crew_port }}
+		reverse_proxy 127.0.0.1:{{ crew_port }} {
+			header_up -Remote-User
+		}
 	}
 {% endif %}
 	handle {
@@ -301,4 +303,42 @@ http://:{{ owntracks_funnel_local_port }} {
 	}
 }
 {% endif %}
+{% endif %}
+{% if tunnel_enabled %}
+
+# Cloudflare Tunnel's target (roles/tunnel), on 127.0.0.1 only. cloudflared brings https://<tunnel name>/ here;
+# the internet gets only token-gated paths: crew members' pages (and their talkback), Open Live's guest page and
+# guest API (the invite token), and the OwnTracks post URL (its secret). The rest, dashboards included, is 404.
+http://:{{ tunnel_local_port }} {
+	bind 127.0.0.1
+	log {
+		output stdout
+		format json
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+{% if owntracks_enabled %}
+	import owntracks_pub
+{% endif %}
+{% if crew_enabled %}
+	handle /crew/p/* {
+		uri strip_prefix /crew
+		reverse_proxy 127.0.0.1:{{ crew_port }} {
+			header_up -Remote-User
+			header_up X-Forwarded-Proto https
+		}
+	}
+{% endif %}
+	@guest path /guest/* /api/v1/guests/*
+	handle @guest {
+		reverse_proxy 127.0.0.1:3000 {
+			header_up X-Forwarded-Proto https
+		}
+	}
+	handle {
+		respond 404
+	}
+}
 {% endif %}

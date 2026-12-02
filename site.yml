@@ -45,6 +45,7 @@
     - {role: monitoring, tags: [monitoring, web], when: monitoring_enabled | bool}
     - {role: cell_control, tags: [control, web]}
     - {role: crew, tags: [crew, web], when: crew_enabled | bool}
+    - {role: tunnel, tags: [tunnel, web], when: tunnel_enabled | bool}
   post_tasks:
     - name: Leftovers from before the rename
       tags: [cli]

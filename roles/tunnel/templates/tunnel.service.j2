@@ -1,0 +1,23 @@
+[Unit]
+Description=Obcell Cloudflare Tunnel ({{ tunnel_mode }}{{ ': ' ~ tunnel_hostname if tunnel_mode == 'named' else ', *.trycloudflare.com' }}) to Caddy's public site 127.0.0.1:{{ tunnel_local_port }}
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+{% if tunnel_mode == 'quick' %}
+ExecStart=/usr/bin/cloudflared --no-autoupdate --metrics 127.0.0.1:{{ tunnel_metrics_port }} tunnel --url http://127.0.0.1:{{ tunnel_local_port }}
+{% else %}
+EnvironmentFile=/etc/{{ tunnel_unit }}/env
+# The public hostname -> http://127.0.0.1:{{ tunnel_local_port }} route is set on the tunnel in the Cloudflare dashboard.
+ExecStart=/usr/bin/cloudflared --no-autoupdate --metrics 127.0.0.1:{{ tunnel_metrics_port }} tunnel run
+{% endif %}
+Restart=always
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

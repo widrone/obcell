@@ -36,6 +36,10 @@ class Roster(unittest.TestCase):
         r = crew.parse_roster("A;guest\nB\tsrt")
         self.assertEqual([(p["role"], p["ingest"]) for p in r], [("guest", "whip"), ("camera", "srt")])
 
+    def test_encoder(self):
+        r = crew.parse_roster("Eva, encoder\nOle, OBS\nLiv, larix")
+        self.assertEqual({(p["role"], p["ingest"]) for p in r}, {("camera", "whipenc")})
+
     def test_limit(self):
         with self.assertRaises(crew.ApiError):
             crew.parse_roster("\n".join(f"P{i}, guest" for i in range(61)))
@@ -51,6 +55,26 @@ class Helpers(unittest.TestCase):
         self.assertNotIn("'", out)
         self.assertNotIn('"', out)
         self.assertNotIn("<", out)
+
+    def test_public_host_without_tunnel(self):
+        self.assertIsNone(crew.public_host())
+        self.assertEqual(crew.ice_servers(), crew.STUN)
+
+    def test_owntracks_public_url(self):
+        p = {"name": "Kari Nordmann", "tid": "KN"}
+        crew.C["owntracks_url"], crew.C["owntracks_pub_path"] = "https://10.0.0.5:2443/pub/secret", "/pub/secret"
+        import base64, urllib.parse
+        def url(uri):
+            return json.loads(base64.b64decode(urllib.parse.unquote(uri.split("inline=")[1])))["url"]
+        self.assertEqual(url(crew.owntracks_uri(p)), "https://10.0.0.5:2443/pub/secret")
+        self.assertEqual(url(crew.owntracks_uri(p, "x.trycloudflare.com")), "https://x.trycloudflare.com/pub/secret")
+
+    def test_talk_path(self):
+        tok = "A" * 32
+        self.assertEqual(crew.TALK_PATH.fullmatch(f"/p/{tok}/talk/config").groups(), (tok, "config"))
+        self.assertEqual(crew.TALK_PATH.fullmatch(f"/p/{tok}/talk").groups(), (tok, None))
+        self.assertEqual(crew.TALK_PATH.fullmatch(f"/p/{tok}/talk/0123456789abcdef").groups(), (tok, "0123456789abcdef"))
+        self.assertIsNone(crew.TALK_PATH.fullmatch(f"/p/{tok}/talk/../x"))
 
     def test_initials(self):
         self.assertEqual(crew.initials("Kari Nordmann"), "KN")

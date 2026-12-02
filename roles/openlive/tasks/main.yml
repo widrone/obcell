@@ -38,7 +38,7 @@
     owner: "{{ obcell_user }}"
     patches: "{{ src_repo.patches | map('regex_replace', '^', role_path ~ '/files/patches/') | list }}"
   loop:
-    - {repo: "https://github.com/Eyevinn/open-live.git", dir: open-live, version: v0.8.0, patches: [open-live-trusted-hosts.patch]}
+    - {repo: "https://github.com/Eyevinn/open-live.git", dir: open-live, version: v0.8.0, patches: [open-live-trusted-hosts.patch, open-live-trusted-hosts-wildcard.patch]}
     - {repo: "https://github.com/Eyevinn/open-live-studio.git", dir: open-live-studio, version: v0.8.0, patches: [open-live-studio-local-font.patch]}
   loop_control:
     loop_var: src_repo

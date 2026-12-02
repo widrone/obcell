@@ -7,6 +7,7 @@
   "openlive_names": obcell_names,
   "intercom_api": ("http://127.0.0.1:8000/api/v1" if intercom_enabled | bool else none),
   "intercom_key": (smb_apikey if intercom_enabled | bool else none),
+  "intercom_whip_key": (whip_auth_key if intercom_enabled | bool else none),
   "intercom_port": 8443,
   "owntracks_url": (owntracks_app_url if owntracks_enabled | bool else none),
   "hosts": obcell_names_ip,
@@ -14,5 +15,11 @@
   "origins": obcell_portal_origins,
   "srt_hosts": [obcell_lan_ip] + ([obcell_tailnet_name] if obcell_tailnet_name else []),
   "srt_ports": crew_srt_ports,
-  "max_mixer_inputs": crew_max_mixer_inputs
+  "max_mixer_inputs": crew_max_mixer_inputs,
+  "owntracks_pub_path": (("/pub/" ~ owntracks_pub_token) if owntracks_enabled | bool else none),
+  "tunnel": ({"mode": tunnel_mode, "hostname": tunnel_hostname, "metrics": "http://127.0.0.1:" ~ tunnel_metrics_port}
+             if tunnel_enabled | bool else none),
+  "talk_bridge": (("http://127.0.0.1:" ~ talk_bridge_port) if talk_bridge_enabled | bool else none),
+  "turn": ({"key_id": cloudflare_turn_key_id, "api_token": cloudflare_turn_api_token, "ttl": tunnel_turn_ttl}
+           if cloudflare_turn_key_id and cloudflare_turn_api_token else none)
 } | to_nice_json }}

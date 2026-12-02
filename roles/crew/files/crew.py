@@ -8,6 +8,7 @@ Adding a person creates what their role needs, in the other Obcell services:
   guest            an Open Live WHIP source on a guest slot (with a return feed) + a guest invite link
   camera, srt      an Open Live SRT listener source on its own port, with its own passphrase
   camera, whip     like a guest: a browser/phone camera via the guest page
+  camera, whipenc  a guest slot that an encoder (OBS, Larix) pushes to over WHIP, with the invite token as Bearer token
   staff            nothing in Open Live: production personnel (director, producer, audio, ...)
 and on their page: the Intercom lines of the linked Intercom production (camera operators and staff) and an
 OwnTracks setup QR code with their name and tracker ID (everyone).
@@ -15,6 +16,11 @@ OwnTracks setup QR code with their name and tracker ID (everyone).
 Quick production (dashboard, top): one form creates the Open Live production and an Intercom production
 with its lines, links them, adds a pasted roster and goes live, so a show needs no Studio panel to set up.
 "End" removes everyone and deletes the production (and the Intercom production, if it was made here).
+
+Cloudflare Tunnel (optional): personal pages also answer on the tunnel's public name (Caddy's public site), and
+pages opened there use public links throughout. Talkback on those pages goes through the talk bridge, because
+the Intercom SFU can't be reached from outside: /p/<token>/talk/config, POST /p/<token>/talk, DELETE
+/p/<token>/talk/<id>.
 Deleting a person revokes the invite, removes the source from the production, deletes the source and
 the page. Secrets (SRT passphrases, invite tokens) live only in the SQLite file (mode 600) and on the
 person's page.
@@ -40,6 +46,13 @@ DB_PATH = C["db"]
 OL = C["openlive_api"]              # http://127.0.0.1:3000/api/v1
 IC = C.get("intercom_api")          # http://127.0.0.1:8000/api/v1, or null without Intercom
 IC_KEY = C.get("intercom_key")      # the manager's API_KEY: needed to create and delete Intercom productions
+IC_WHIP_KEY = C.get("intercom_whip_key")  # its WHIP_AUTH_KEY: ends WHIP/WHEP participants (radio, talk bridge) on End
+TUNNEL = C.get("tunnel")            # {"mode": "quick"|"named", "hostname": ..., "metrics": ...}, or null
+TALK = C.get("talk_bridge")         # http://127.0.0.1:9106, or null
+TURN = C.get("turn")                # {"key_id", "api_token", "ttl"} for Cloudflare TURN, or null (STUN only)
+STUN = [{"urls": ["stun:stun.cloudflare.com:3478"]}]
+WHIP_INGESTS = ("whip", "whipenc")  # both are Open Live guest slots with an invite
+TALKS = {}                          # talk bridge session id -> person token
 LOCK = threading.Lock()             # serialises changes (port / mixer input allocation)
 MAX_INPUTS = int(C.get("max_mixer_inputs", 16))
 INVITE_TTL = 7 * 86400              # Open Live's maximum
@@ -88,7 +101,7 @@ def api(base, method, path, body=None, host=None, ok404=False, headers=None, tim
     if host:
         headers["Host"] = host
     if base == IC and IC_KEY:
-        headers["Authorization"] = f"Bearer {IC_KEY}"
+        headers.setdefault("Authorization", f"Bearer {IC_KEY}")
     req = urllib.request.Request(base + path, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -182,8 +195,8 @@ def add_person(name, role, ingest, pid, tid="", position=""):
     if role not in ("guest", "camera", "staff"):
         raise ApiError("role must be guest, camera or staff")
     ingest = {"guest": "whip", "staff": "none"}.get(role, ingest)
-    if ingest not in ("srt", "whip", "none"):
-        raise ApiError("ingest must be srt or whip")
+    if ingest not in ("srt", "whip", "whipenc", "none"):
+        raise ApiError("ingest must be srt, whip or whipenc")
     position = " ".join(position.split())[:40] if role == "staff" else ""
     tid = re.sub(r"[^A-Za-z0-9]", "", tid).upper()[:2] or initials(name)
     with LOCK:
@@ -210,11 +223,11 @@ def add_person(name, role, ingest, pid, tid="", position=""):
                 src = api(OL, "POST", "/sources", {"name": label, "streamType": "whip", "address": ""})
             created.append(("source", src["id"]))
             assignment = {"sourceId": src["id"], "mixerInput": mixer_input}
-            if ingest == "whip":
+            if ingest in WHIP_INGESTS:
                 assignment["returnFeed"] = {"synced": "program-minus"}  # makes it a guest slot that invites can target
             api(OL, "POST", f"/productions/{urllib.parse.quote(pid)}/sources", assignment)
             created.append(("assignment", mixer_input))
-            if ingest == "whip":
+            if ingest in WHIP_INGESTS:
                 invite = make_invite(pid, mixer_input, name)
         except ApiError:
             for kind, ref in reversed(created):
@@ -266,13 +279,35 @@ def renew_invite(pid_row):
     with LOCK:
         with db() as con:
             p = con.execute("SELECT * FROM people WHERE id=?", (pid_row,)).fetchone()
-        if not p or p["ingest"] != "whip":
+        if not p or p["ingest"] not in WHIP_INGESTS:
             raise ApiError("no invite to renew")
         if p["invite_id"]:
             api(OL, "DELETE", f"/productions/{urllib.parse.quote(p['production_id'])}/guests/invites/{p['invite_id']}", ok404=True)
         iid, tok, exp = make_invite(p["production_id"], p["mixer_input"], p["name"])
         with db() as con:
             con.execute("UPDATE people SET invite_id=?, invite_token=?, invite_expires=? WHERE id=?", (iid, tok, exp, pid_row))
+
+
+def ensure_invites(pid, only=None):
+    """Open Live revokes every guest invite of a production when it stops (Stop, End, or an Open Live restart).
+    Give everyone whose invite is gone a new one; their personal page link stays the same. Returns the names renewed."""
+    try:
+        live = {i.get("id") for i in api(OL, "GET", f"/productions/{urllib.parse.quote(pid)}/guests/invites",
+                                         host=C["openlive_host"]) or []}
+    except ApiError:
+        return []
+    with db() as con:
+        rows = con.execute("SELECT id, name, invite_id FROM people WHERE production_id=? AND ingest IN ('whip','whipenc')",
+                           (pid,)).fetchall()
+    renewed = []
+    for r in rows:
+        if (only is None or r["id"] == only) and r["invite_id"] not in live:
+            try:
+                renew_invite(r["id"])
+                renewed.append(r["name"])
+            except ApiError as e:
+                print(f"{time.strftime('%F %T')} invite for {r['name']}: {e}", flush=True)
+    return renewed
 
 
 def intercom_for(pid, prod=None):
@@ -293,11 +328,13 @@ ROLE_WORDS = {   # roster shorthand -> (role, ingest)
     "camera": ("camera", "srt"), "cam": ("camera", "srt"), "srt": ("camera", "srt"), "camera srt": ("camera", "srt"),
     "camera phone": ("camera", "whip"), "camera browser": ("camera", "whip"), "camera whip": ("camera", "whip"),
     "cam phone": ("camera", "whip"), "phone": ("camera", "whip"), "browser": ("camera", "whip"), "whip": ("camera", "whip"),
+    "encoder": ("camera", "whipenc"), "camera encoder": ("camera", "whipenc"), "whip encoder": ("camera", "whipenc"),
+    "obs": ("camera", "whipenc"), "larix": ("camera", "whipenc"),
 }
 
 
 def parse_roster(text):
-    """One person per line: `Name, role[, tracker ID]`. Role is guest, camera (SRT), camera phone (browser), or any
+    """One person per line: `Name, role[, tracker ID]`. Role is guest, camera (SRT), camera phone (browser), encoder (WHIP), or any
     other word, which makes them production staff with that position (director, producer, audio, ...)."""
     people = []
     for n, raw in enumerate(text.splitlines(), 1):
@@ -324,6 +361,7 @@ def openlive_fwd(host):
 def set_live(pid, on, host):
     q = urllib.parse.quote(pid)
     if on:
+        ensure_invites(pid)   # a production that was stopped lost its invites
         api(OL, "POST", f"/productions/{q}/activate", headers=openlive_fwd(host))
     else:
         api(OL, "POST", f"/productions/{q}/deactivate", timeout=120)   # may upload a recording first
@@ -370,6 +408,34 @@ def quick_production(name, lines_text, roster_text, golive, host):
     return pid, notes
 
 
+def ic_delete(ic_id):
+    """Delete an Intercom production. The manager refuses (409) while anyone is on a line; WHIP/WHEP participants
+    (the radio bridge joins every line called Radio, the talk bridge) are ended first. The radio bridge rejoins within
+    its poll interval (10 s), so end them and delete right away, a few times. People in the Intercom web app can't be
+    ended from here. Returns an error text, or None."""
+    q = urllib.parse.quote(ic_id)
+    whip_auth = {"Authorization": f"Bearer {IC_WHIP_KEY}"} if IC_WHIP_KEY else {}
+    for attempt in range(3):
+        try:
+            api(IC, "DELETE", f"/production/{q}", ok404=True)
+            return None
+        except ApiError as e:
+            if " 409 " not in str(e) or attempt == 2:
+                left = [u.get("name") for l in (ic_production(ic_id) or {}).get("lines", []) for u in l.get("participants", [])
+                        if not (u.get("isWhip") or u.get("isWhepReceiver"))]
+                return f"{e}" + (f" (still on Intercom: {', '.join(left)})" if left else "")
+        for l in (ic_production(ic_id) or {}).get("lines", []):
+            for u in l.get("participants", []):
+                kind = "whip" if u.get("isWhip") else "whep" if u.get("isWhepReceiver") else None
+                if kind and u.get("sessionId"):
+                    try:
+                        api(IC, "DELETE", f"/{kind}/{q}/{urllib.parse.quote(str(l.get('id')))}/{urllib.parse.quote(u['sessionId'])}",
+                            ok404=True, headers=whip_auth)
+                    except ApiError:
+                        pass
+    return None
+
+
 def end_production(pid):
     """Remove everyone, delete the Open Live production (which stops it) and the Intercom production if we made it."""
     errors = []
@@ -385,13 +451,83 @@ def end_production(pid):
     except ApiError as e:
         return [str(e)]
     if link and link["owned"] and link["intercom_id"] and IC:
-        try:
-            api(IC, "DELETE", f"/production/{urllib.parse.quote(str(link['intercom_id']))}", ok404=True)
-        except ApiError as e:
-            errors.append(f"Open Live production deleted, but the Intercom production is still there: {e}")
+        err = ic_delete(str(link["intercom_id"]))
+        if err:
+            errors.append(f"Open Live production deleted, but the Intercom production is still there: {err}")
     with db() as con:
         con.execute("DELETE FROM links WHERE production_id=?", (pid,))
     return errors
+
+
+_pub = [0.0, None]
+
+
+def public_host():
+    """The tunnel's public name: fixed for a named tunnel, asked from cloudflared for a quick one (cached 30 s)."""
+    if not TUNNEL:
+        return None
+    if TUNNEL["mode"] == "named":
+        return TUNNEL["hostname"]
+    if time.time() - _pub[0] > 30:
+        try:
+            with urllib.request.urlopen(TUNNEL["metrics"] + "/quicktunnel", timeout=2) as r:
+                _pub[1] = json.loads(r.read().decode()).get("hostname") or None
+        except (OSError, ValueError):
+            _pub[1] = None
+        _pub[0] = time.time()
+    return _pub[1]
+
+
+_turn = [0.0, None]
+
+
+def ice_servers():
+    """For the browser and the talk bridge: Cloudflare TURN credentials when a key is set (cached for half their life),
+    else STUN only."""
+    if TURN and TURN.get("key_id") and TURN.get("api_token"):
+        if time.time() < _turn[0] and _turn[1]:
+            return _turn[1]
+        try:
+            data = api("https://rtc.live.cloudflare.com/v1", "POST",
+                       f"/turn/keys/{urllib.parse.quote(TURN['key_id'])}/credentials/generate-ice-servers",
+                       {"ttl": int(TURN.get("ttl", 86400))}, headers={"Authorization": f"Bearer {TURN['api_token']}"})
+            servers = data.get("iceServers") if isinstance(data, dict) else None
+            servers = [servers] if isinstance(servers, dict) else servers
+            if servers:
+                _turn[:] = [time.time() + int(TURN.get("ttl", 86400)) / 2, servers]
+                return servers
+        except (ApiError, AttributeError) as e:
+            print(f"{time.strftime('%F %T')} TURN credentials: {e}", flush=True)
+    return STUN
+
+
+def encoder_ready(p):
+    """An encoder can't run Open Live's guest page, so join for it: WHIP needs a live guest session. Only while the
+    production is active (join refuses otherwise); a session that exists is left alone."""
+    if p["ingest"] != "whipenc" or not p["invite_id"]:
+        return False
+    auth = {"Authorization": f"Bearer {p['invite_token']}"}
+    base = f"/guests/{urllib.parse.quote(p['invite_id'])}"
+    try:
+        api(OL, "GET", base + "/session/status", headers=auth)
+        return True
+    except ApiError:
+        pass
+    try:
+        api(OL, "POST", base + "/join", {}, headers={**auth, **openlive_fwd(C["openlive_host"])})
+        return True
+    except ApiError as e:
+        print(f"{time.strftime('%F %T')} encoder join for {p['name']}: {e}", flush=True)
+        return False
+
+
+def talk_lines(p):
+    """(intercom production, lines) a person may talk on: camera operators and staff, on the linked production."""
+    if p["role"] not in ("camera", "staff") or not IC:
+        return None, []
+    ic_id = intercom_for(p["production_id"])
+    icp = ic_production(ic_id) if ic_id else None
+    return (icp, icp.get("lines") or []) if icp else (None, [])
 
 
 # ---------------------------------------------------------------- rendering helpers
@@ -403,10 +539,22 @@ def js_confirm(text):
     return E_(f"return confirm({json.dumps(text)})")
 
 
+def raw_host(handler):
+    h = (handler.headers.get("X-Forwarded-Host") or handler.headers.get("Host") or "").split(",")[0].strip()
+    return re.sub(r":\d+$", "", h).lower()
+
+
+def is_public(handler):
+    """Opened through the Cloudflare Tunnel (its name), not on the LAN or tailnet."""
+    ph = public_host()
+    return bool(ph) and raw_host(handler) == ph.lower()
+
+
 def host_of(handler):
-    """The host name the browser used (no port), so links stay on the same name (LAN, IP or tailnet)."""
-    h = (handler.headers.get("X-Forwarded-Host") or handler.headers.get("Host") or C["default_host"]).split(",")[0].strip()
-    h = re.sub(r":\d+$", "", h)
+    """The host name the browser used (no port), so links stay on the same name (LAN, IP, tailnet or tunnel)."""
+    if is_public(handler):
+        return public_host()
+    h = raw_host(handler)
     return h if h in C["hosts"] else C["default_host"]
 
 
@@ -419,16 +567,26 @@ def qr_svg(data):
         return ""
 
 
-def owntracks_uri(p):
-    cfg = {"_type": "configuration", "mode": 3, "url": C["owntracks_url"], "auth": False,
+def owntracks_uri(p, public_name=None):
+    url = f"https://{public_name}{C['owntracks_pub_path']}" if public_name and C.get("owntracks_pub_path") else C["owntracks_url"]
+    cfg = {"_type": "configuration", "mode": 3, "url": url, "auth": False,
            "username": re.sub(r"[^a-z0-9]+", "-", p["name"].lower()).strip("-") or "crew",
            "deviceId": "phone", "tid": p["tid"]}
     raw = base64.b64encode(json.dumps(cfg, separators=(",", ":")).encode()).decode()
     return "owntracks:///config?inline=" + urllib.parse.quote(raw, safe="")
 
 
-def guest_url(host, p):
-    return f"https://{host}:{C['openlive_port']}/guest/{p['invite_id']}#{p['invite_token']}" if p["invite_id"] else None
+def guest_url(host, p, public=False):
+    if not p["invite_id"]:
+        return None
+    return f"https://{host}{'' if public else ':' + str(C['openlive_port'])}/guest/{p['invite_id']}#{p['invite_token']}"
+
+
+def encoder_urls(p):
+    """(label, WHIP URL) for an encoder: through the tunnel (works anywhere), and on the Obcell's own network."""
+    path = f"/api/v1/guests/{p['invite_id']}/whip"
+    out = [("Anywhere (Cloudflare Tunnel)", f"https://{public_host()}{path}")] if public_host() else []
+    return out + [(f"On the Obcell network ({C['openlive_host']})", f"https://{C['openlive_host']}:{C['openlive_port']}{path}")]
 
 
 def srt_urls(p):
@@ -463,7 +621,9 @@ textarea{font:inherit;font-size:.9rem;padding:6px 8px;border-radius:8px;border:1
 .quick{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}.quick label{display:grid;gap:3px;font-size:.75rem;color:var(--muted)}
 .quick .wide{grid-column:1/-1}.check{display:flex!important;gap:6px;align-items:center;font-size:.9rem!important;color:var(--fg)!important}
 .note{border:1px solid var(--warn);border-radius:10px;padding:10px 12px}.note li{margin:2px 0}
-.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px}.bar .end{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.talk-lines{display:flex;gap:6px;flex-wrap:wrap}button.on{background:var(--ok);border-color:var(--ok);color:#04150b}
+#talk-mic{font-size:1rem;padding:12px 18px;width:100%}#talk-mic.live{background:var(--bad);border-color:var(--bad);color:#fff}.bar .end{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
 @media (max-width:560px){.hide-sm{display:none}}
 """
 
@@ -497,7 +657,7 @@ def kind_txt(p):
         return "Guest"
     if p["role"] == "staff":
         return p["position"] or "Staff"
-    return f'Camera · {p["ingest"].upper()}' + (f' :{p["srt_port"]}' if p["srt_port"] else "")
+    return f'Camera · {"WHIP encoder" if p["ingest"] == "whipenc" else p["ingest"].upper()}' + (f' :{p["srt_port"]}' if p["srt_port"] else "")
 
 
 def role_txt(p):
@@ -515,7 +675,7 @@ lines, adds everyone with their own page, and goes live. Switching and graphics 
 <label>Production name<input name="name" required maxlength="100" placeholder="Saturday match"></label>
 <label>Intercom lines (comma separated){'' if IC else ' · Intercom is off'}<input name="lines" maxlength="400" value="Talkback, Production, Radio"{'' if IC else ' disabled'}></label>
 <label class="wide">People, one per line: <span class="mono">Name, role</span> · roles: <b>guest</b>, <b>camera</b> (SRT encoder),
-<b>camera phone</b> (browser), or a position (<b>director</b>, <b>producer</b>, <b>audio</b>, …) for production staff · optional third field: tracker ID
+<b>camera phone</b> (browser), <b>encoder</b> (OBS/Larix over WHIP), or a position (<b>director</b>, <b>producer</b>, <b>audio</b>, …) for production staff · optional third field: tracker ID
 <textarea name="roster" placeholder="{QUICK_PLACEHOLDER}"></textarea></label>
 <label class="check"><input type="checkbox" name="golive" value="1" checked> Go live now</label>
 <div><button class="primary">Create production</button></div></form></details></section>'''
@@ -539,6 +699,11 @@ def admin_page(handler, error="", notes=""):
     if prods is None:
         out.append('<div class="err">Open Live is not reachable (127.0.0.1:3000).</div>')
         prods = []
+    if TUNNEL:
+        ph = public_host()
+        out.append(f'<div class="small muted">Cloudflare Tunnel: ' + (f'personal pages and links work from any network at <span class="mono">https://{E_(ph)}</span>'
+                   + (' (quick tunnel: the name changes when it restarts; links sent before then stop working)' if TUNNEL["mode"] == "quick" else '')
+                   if ph else '<span class="pill bad">down</span> links work on the LAN and tailnet only') + '</div>')
     out.append(quick_panel(not prods))
     known = {p["_id"] for p in prods}
     for prod in prods:
@@ -550,7 +715,7 @@ def admin_page(handler, error="", notes=""):
         rows = []
         for p in crew:
             kind = kind_txt(p)
-            link = f'https://{host}/crew/p/{p["token"]}'
+            link = f'https://{public_host() or host}/crew/p/{p["token"]}'
             rows.append(
                 f'<tr><td><b>{E_(p["name"])}</b> <span class="muted small">({E_(p["tid"])})</span></td><td>{E_(kind)}</td>'
                 f'<td class="mono hide-sm">{E_(p["mixer_input"] or "")}</td>'
@@ -581,7 +746,7 @@ def admin_page(handler, error="", notes=""):
 <form class="add" method="post" action="add"><input type="hidden" name="production" value="{E_(pid)}">
 <label>Name<input name="name" required maxlength="80" placeholder="Kari Nordmann"></label>
 <label>Role<select name="role" onchange="this.form.ingest.disabled=this.value!=='camera';this.form.position.disabled=this.value!=='staff'"><option value="guest">Guest</option><option value="camera">Camera operator</option><option value="staff">Production staff</option></select></label>
-<label>Feed<select name="ingest" disabled><option value="srt">SRT (encoder)</option><option value="whip">Browser / phone</option></select></label>
+<label>Feed<select name="ingest" disabled><option value="srt">SRT (encoder)</option><option value="whip">Browser / phone</option><option value="whipenc">WHIP encoder (OBS, Larix)</option></select></label>
 <label>Position<input name="position" maxlength="40" size="10" placeholder="Director" disabled></label>
 <label>Tracker ID<input name="tid" maxlength="2" size="3" placeholder="auto"></label>
 <button class="primary">Add</button></form></section>''')
@@ -597,12 +762,83 @@ def admin_page(handler, error="", notes=""):
     return page("Crew", "".join(out))
 
 
-def person_sections(host, p, prod, admin=False):
+TALK_JS = r"""
+(function(){
+  var box = document.getElementById("talk"); if (!box) return;
+  var base = location.pathname.replace(/\/+$/, "") + "/talk";
+  var st = document.getElementById("talk-status"), micBtn = document.getElementById("talk-mic"), audio = document.getElementById("talk-audio");
+  var pc = null, sid = null, mic = null, current = null;
+  function say(t){ st.textContent = t; }
+  function setMic(on){ if (!mic) return; mic.enabled = on; micBtn.classList.toggle("live", on);
+    micBtn.textContent = on ? "Mic ON \u2014 tap to mute" : "Mic off \u2014 tap to talk"; }
+  function mark(){ box.querySelectorAll("[data-line]").forEach(function(b){ b.classList.toggle("on", b.dataset.line === current); }); }
+  async function leave(){
+    if (pc) { pc.close(); pc = null; }
+    if (sid) { fetch(base + "/" + sid, {method: "DELETE"}).catch(function(){}); sid = null; }
+    if (mic) { mic.stop(); mic = null; }
+    current = null; mark(); micBtn.disabled = true; setMic(false); micBtn.textContent = "Mic off"; say("Not connected.");
+  }
+  async function join(line){
+    await leave(); current = line; mark(); say("Connecting\u2026");
+    try {
+      var cfg = await (await fetch(base + "/config")).json();
+      var stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+      mic = stream.getAudioTracks()[0]; mic.enabled = false;
+      pc = new RTCPeerConnection({iceServers: cfg.iceServers});
+      pc.addTransceiver(mic, {direction: "sendrecv", streams: [stream]});
+      pc.ontrack = function(e){ audio.srcObject = e.streams[0] || new MediaStream([e.track]); audio.play().catch(function(){}); };
+      pc.onconnectionstatechange = function(){
+        if (!pc) return;
+        if (pc.connectionState === "connected") { say("Connected: you hear the line. Tap the button to talk."); micBtn.disabled = false; }
+        if (pc.connectionState === "failed") { say("Connection failed (network blocks it?). Try again, or another network."); leave(); }
+      };
+      await pc.setLocalDescription(await pc.createOffer());
+      await new Promise(function(ok){ if (pc.iceGatheringState === "complete") return ok();
+        pc.addEventListener("icegatheringstatechange", function(){ if (pc.iceGatheringState === "complete") ok(); });
+        setTimeout(ok, 5000); });
+      var r = await fetch(base, {method: "POST", headers: {"Content-Type": "application/json"},
+                                 body: JSON.stringify({line: line, sdp: pc.localDescription.sdp})});
+      var a = await r.json();
+      if (!r.ok) throw new Error(a.error || r.status);
+      sid = a.id;
+      await pc.setRemoteDescription({type: "answer", sdp: a.sdp});
+    } catch (e) { say("Could not connect: " + e.message); leave(); }
+  }
+  box.querySelectorAll("[data-line]").forEach(function(b){ b.addEventListener("click", function(){
+    if (current === b.dataset.line) leave(); else join(b.dataset.line); }); });
+  micBtn.addEventListener("click", function(){ setMic(!(mic && mic.enabled)); });
+  window.addEventListener("pagehide", function(){ if (sid) fetch(base + "/" + sid, {method: "DELETE", keepalive: true}); });
+})();
+"""
+
+
+def talk_panel(p, icp, lines):
+    btns = "".join(f'<button type="button" data-line="{E_(str(l.get("id")))}">{E_(l.get("name", "line"))}</button>' for l in lines)
+    return (f'<section class="panel step" id="talk"><h2>Talkback · {E_(icp.get("name", ""))}</h2>'
+            f'<p style="margin:0">Pick a line to hear it, then tap the big button to talk. Use headphones. You show up as '
+            f'<b>{E_(p["name"])} - remote</b>.</p><div class="talk-lines">{btns}</div>'
+            f'<button type="button" id="talk-mic" disabled>Mic off</button>'
+            f'<div id="talk-status" class="small muted">Not connected.</div><audio id="talk-audio" autoplay playsinline></audio>'
+            f'<script>{TALK_JS}</script></section>')
+
+
+def person_sections(host, p, prod, admin=False, public=False):
     s = []
     pstatus = (prod or {}).get("status")
     live_note = "" if pstatus == "active" else '<p class="small muted" style="margin:0">The production is not live yet; this starts working when it is.</p>'
+    if p["ingest"] == "whipenc":
+        ready = pstatus == "active" and not admin and encoder_ready(p)
+        rows = "".join(f'<tr><th>{E_(lbl)}</th><td class="mono">{E_(u)}</td></tr>' for lbl, u in encoder_urls(p))
+        s.append(f'''<section class="panel step"><h2>Your camera feed · WHIP encoder</h2>
+<p style="margin:0">In OBS (Settings → Stream → Service <b>WHIP</b>) or Larix (Connections → WHIP), use:</p>
+<table>{rows}<tr><th>Bearer token</th><td class="mono">{E_(p["invite_token"] or "")}</td></tr>
+<tr><th>Video</th><td>H.264 (baseline/main), Opus audio; keyframe every 1–2 s</td></tr></table>
+<div class="small">{expires_txt(p["invite_expires"])}{' · <span class="pill ok">ready: start streaming</span>' if ready else ''}</div>
+{live_note if pstatus != "active" else ('' if ready or admin else '<p class="small muted" style="margin:0">Not ready yet: reload this page in a moment.</p>')}
+<p class="small muted" style="margin:0">Open this page once after the production goes live: that gets your slot ready.
+If the production was stopped and started again, the Bearer token is new: copy it into the encoder again.</p></section>''')
     if p["ingest"] == "whip":
-        gu = guest_url(host, p)
+        gu = guest_url(host, p, public)
         what = "Join the production" if p["role"] == "guest" else "Send your camera from this phone or browser"
         s.append(f'<section class="panel step"><h2>{"Join as guest" if p["role"] == "guest" else "Your camera feed"}</h2>'
                  f'<p style="margin:0">{what}. Allow camera and microphone when asked.</p>'
@@ -616,12 +852,22 @@ def person_sections(host, p, prod, admin=False):
 <table><tr><th>Host</th><td class="mono">{E_(C["srt_hosts"][0])}</td></tr><tr><th>Port</th><td class="mono">{p["srt_port"]}</td></tr>
 <tr><th>Passphrase</th><td class="mono">{E_(p["srt_passphrase"])}</td></tr><tr><th>Encryption</th><td>AES-128 (key length 16)</td></tr>
 <tr><th>Latency</th><td>200 ms (raise on bad links)</td></tr><tr><th>Video</th><td>H.264, AAC audio, MPEG-TS</td></tr></table>
-<details><summary class="small">Full URLs (LAN and tailnet)</summary>{lines}</details>{live_note}</section>''')
-    if p["role"] == "staff":
+<details><summary class="small">Full URLs (LAN and tailnet)</summary>{lines}</details>{live_note}
+{'<p class="small muted" style="margin:0">SRT only reaches the Obcell on its own network or the tailnet. Elsewhere, ask for a WHIP encoder or phone camera slot.</p>' if public else ''}</section>''')
+    if p["role"] == "staff" and not public:
         h = host if host in C["openlive_names"] else C["openlive_host"]
         s.append(f'<section class="panel step"><h2>Open Live Studio</h2><p style="margin:0">Switching, graphics and the program '
                  f'monitor. Needs the operator login.</p><div><a class="btn" href="https://{E_(h)}:{C["openlive_port"]}/" rel="noopener">Open Studio</a></div></section>')
-    if p["role"] in ("camera", "staff") and IC:
+    if p["role"] in ("camera", "staff") and IC and public:
+        icp, lines = talk_lines(p)
+        if icp and lines and TALK:
+            s.append(talk_panel(p, icp, lines))
+        elif icp and lines:
+            s.append('<section class="panel"><h2>Intercom</h2><p class="muted" style="margin:0">Intercom works on the Obcell\'s own network '
+                     'and the tailnet only.</p></section>')
+        else:
+            s.append('<section class="panel"><h2>Intercom</h2><p class="muted" style="margin:0">No Intercom production is linked yet.</p></section>')
+    elif p["role"] in ("camera", "staff") and IC:
         ic_id = intercom_for(p["production_id"], prod)
         icp = ic_production(ic_id) if ic_id else None
         if icp and icp.get("lines"):
@@ -636,7 +882,7 @@ def person_sections(host, p, prod, admin=False):
             s.append('<section class="panel"><h2>Intercom</h2><p class="muted" style="margin:0">No Intercom production is linked yet.</p></section>')
     if not C.get("owntracks_url"):
         return "".join(s)
-    ot = owntracks_uri(p)
+    ot = owntracks_uri(p, host if public else None)
     s.append(f'''<section class="panel step"><h2>Location · OwnTracks</h2>
 <p style="margin:0">Install <b>OwnTracks</b> (App Store / Google Play), then {"tap the button on this phone" if not admin else "scan this code with the phone's camera"}.
 It sets you up as <b>{E_(p["name"])}</b> ({E_(p["tid"])}) on the production map.</p>
@@ -649,12 +895,14 @@ def personal_page(handler, token):
         p = con.execute("SELECT * FROM people WHERE token=?", (token,)).fetchone()
     if not p:
         return 404, page("Not found", '<div class="panel"><h1>Link not valid</h1><p class="muted">This link was removed or mistyped. Ask the producer for a new one.</p></div>', True)
-    host = host_of(handler)
+    host, public = host_of(handler), is_public(handler)
+    if p["ingest"] in WHIP_INGESTS and ensure_invites(p["production_id"], only=p["id"]):
+        p = person_by_token(token)
     prod = ol_production(p["production_id"])
     head = (f'<header><div class="small muted">{E_((prod or {}).get("name", "Production"))} {status_pill((prod or {}).get("status"))}</div>'
             f'<h1>Hi {E_(p["name"])}</h1><p class="muted" style="margin:4px 0 0">You are '
             f'{E_(role_txt(p))} on this production. Keep this page: everything you need is here.</p></header>')
-    return 200, page(f'{p["name"]} · crew', head + person_sections(host, p, prod), True)
+    return 200, page(f'{p["name"]} · crew', head + person_sections(host, p, prod, public=public), True)
 
 
 def admin_person(handler, pid_row, error=""):
@@ -662,20 +910,79 @@ def admin_person(handler, pid_row, error=""):
         p = con.execute("SELECT * FROM people WHERE id=?", (pid_row,)).fetchone()
     if not p:
         return 404, page("Not found", '<div class="panel">Not found. <a href="../">Back</a></div>')
+    if p["ingest"] in WHIP_INGESTS and ensure_invites(p["production_id"], only=p["id"]):
+        with db() as con:
+            p = con.execute("SELECT * FROM people WHERE id=?", (pid_row,)).fetchone()
     host = host_of(handler)
     prod = ol_production(p["production_id"])
-    link = f"https://{host}/crew/p/{p['token']}"
+    ph = public_host()
+    link = f"https://{ph or host}/crew/p/{p['token']}"
+    other = f'<div class="small muted">On the Obcell network or tailnet: <span class="mono">https://{E_(host)}/crew/p/{E_(p["token"])}</span></div>' if ph else ""
+    where = ("Works from any network (Cloudflare Tunnel" + (", quick: the name changes when the tunnel restarts" if TUNNEL["mode"] == "quick" else "")
+             + ")." if ph else "Works on the Obcell's network and the tailnet.")
     renew = (f'<form class="inline" method="post" action="../renew"><input type="hidden" name="id" value="{p["id"]}">'
-             f'<button>Renew invite (7 days)</button></form>') if p["ingest"] == "whip" else ""
+             f'<button>Renew invite (7 days)</button></form>') if p["ingest"] in WHIP_INGESTS else ""
     body = (f'<header><div class="small"><a href="../">← Crew</a></div><h1>{E_(p["name"])}</h1>'
             f'<p class="muted" style="margin:4px 0 0">{E_(kind_txt(p))} on '
             f'{E_((prod or {}).get("name", "?"))}{" · " + E_(p["mixer_input"]) if p["mixer_input"] else ""}</p></header>'
             + (f'<div class="err">{E_(error)}</div>' if error else "")
             + f'<section class="panel step"><h2>Personal page</h2><p style="margin:0">Send this link, or let them scan the code:</p>'
-              f'<div class="mono">{E_(link)}</div><div class="qr" role="img" aria-label="QR code for the personal page">{qr_svg(link)}</div>'
+              f'<div class="mono">{E_(link)}</div><div class="small muted">{E_(where)}</div>'
+              f'<div class="qr" role="img" aria-label="QR code for the personal page">{qr_svg(link)}</div>{other}'
               f'<div>{renew}</div></section>'
             + person_sections(host, p, prod, admin=True))
     return 200, page(f'{p["name"]} · crew', body)
+
+
+# ---------------------------------------------------------------- talkback through the talk bridge
+def person_by_token(token):
+    with db() as con:
+        return con.execute("SELECT * FROM people WHERE token=?", (token,)).fetchone()
+
+
+def talk_config(token):
+    p = person_by_token(token)
+    icp, lines = talk_lines(p) if p else (None, [])
+    if not icp or not lines or not TALK:
+        return 404, {"error": "no talkback for this link"}
+    return 200, {"iceServers": ice_servers(), "lines": [{"id": str(l.get("id")), "name": l.get("name")} for l in lines]}
+
+
+def talk_start(token, body):
+    p = person_by_token(token)
+    icp, lines = talk_lines(p) if p else (None, [])
+    if not icp or not TALK:
+        return 404, {"error": "no talkback for this link"}
+    line = str(body.get("line", ""))
+    if line not in {str(l.get("id")) for l in lines}:
+        return 403, {"error": "not a line of this production"}
+    sdp = body.get("sdp")
+    if not isinstance(sdp, str) or not sdp.startswith("v=0") or len(sdp) > 65536:
+        return 400, {"error": "bad offer"}
+    if sum(1 for t in TALKS.values() if t == token) >= 3:
+        return 429, {"error": "too many open talk sessions on this link"}
+    try:
+        r = api(TALK, "POST", "/sessions", {"production": str(icp["productionId"]), "line": line, "name": p["name"],
+                                            "sdp": sdp, "iceServers": ice_servers()}, timeout=40)
+    except ApiError as e:
+        return 502, {"error": str(e)[:200]}
+    TALKS[r["id"]] = token
+    print(f"{time.strftime('%F %T')} talk {p['name']} line {line} ({r['id']})", flush=True)
+    return 201, {"id": r["id"], "sdp": r["sdp"]}
+
+
+def talk_stop(token, sid):
+    if TALKS.get(sid) != token:
+        return 404, {"error": "no such session"}
+    TALKS.pop(sid, None)
+    try:
+        api(TALK, "DELETE", f"/sessions/{urllib.parse.quote(sid)}", ok404=True)
+    except ApiError:
+        pass
+    return 200, {"ok": True}
+
+
+TALK_PATH = re.compile(r"/p/([A-Za-z0-9_-]{20,64})/talk(?:/(config|[0-9a-f]{16}))?/?")
 
 
 # ---------------------------------------------------------------- HTTP
@@ -690,7 +997,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "
-                         "form-action 'self'; frame-ancestors 'self'; script-src 'unsafe-inline'")
+                         "form-action 'self'; frame-ancestors 'self'; script-src 'unsafe-inline'; connect-src 'self'; "
+                         "media-src 'self' blob: mediastream:")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.send_header("Content-Length", str(len(data)))
@@ -700,10 +1008,43 @@ class Handler(BaseHTTPRequestHandler):
     def user(self):
         return self.headers.get("Remote-User")
 
+    def send_json(self, code, obj):
+        return self.send(code, json.dumps(obj), "application/json")
+
+    def same_origin(self):
+        """Talk calls come from the person's own page: the Origin must be the host the request came in on."""
+        return self.headers.get("Origin") == f"https://{self.headers.get('X-Forwarded-Host') or self.headers.get('Host')}"
+
+    def talk(self, method):
+        m = TALK_PATH.fullmatch(urllib.parse.urlsplit(self.path).path)
+        if not m:
+            return False
+        token, what = m.group(1), m.group(2)
+        if method == "GET" and what == "config":
+            self.send_json(*talk_config(token))
+        elif method == "POST" and what is None and self.same_origin():
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads(self.rfile.read(min(length, 70000)).decode()) if 0 < length <= 70000 else {}
+            except ValueError:
+                body = {}
+            self.send_json(*talk_start(token, body if isinstance(body, dict) else {}))
+        elif method == "DELETE" and what and what != "config" and self.same_origin():
+            self.send_json(*talk_stop(token, what))
+        else:
+            self.send_json(403 if method != "GET" else 404, {"error": "not allowed"})
+        return True
+
+    def do_DELETE(self):
+        if not self.talk("DELETE"):
+            self.send(404, "not found", "text/plain")
+
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
         if path == "/health":
             return self.send(200, "ok", "text/plain")
+        if self.talk("GET"):
+            return None
         m = re.fullmatch(r"/p/([A-Za-z0-9_-]{20,64})/?", path)
         if m:
             code, body = personal_page(self, m.group(1))
@@ -721,6 +1062,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send(404, page("Not found", '<div class="panel">Not found.</div>'))
 
     def do_POST(self):
+        if self.talk("POST"):
+            return None
         if not self.user():
             return self.send(403, "login required", "text/plain")
         if self.headers.get("Origin") not in C["origins"]:   # cross-site request protection
