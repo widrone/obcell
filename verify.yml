@@ -101,6 +101,20 @@
         not ((funnel.stdout | from_json).AllowFunnel | default({})).get(obcell_tailnet_name ~ ':' ~ owntracks_funnel_port, false)
       when: owntracks_enabled | bool and owntracks_funnel | bool
 
+    - name: Crew dashboard needs the operator login, personal pages none
+      ansible.builtin.uri:
+        url: "{{ item.url }}"
+        validate_certs: false
+        follow_redirects: none
+        status_code: "{{ item.status }}"
+      loop:
+        - {url: "http://127.0.0.1:{{ crew_port }}/health", status: [200]}
+        - {url: "https://{{ obcell_lan_ip }}:5443/crew/", status: [302, 401]}
+        - {url: "https://{{ obcell_lan_ip }}:5443/crew/p/not-a-valid-token-0000000000", status: [404]}
+      loop_control:
+        label: "{{ item.url }}"
+      when: crew_enabled | bool
+
     - name: Subscribers provisioned
       ansible.builtin.command: mongosh --quiet open5gs --eval 'print(db.subscribers.countDocuments())'
       environment: {HOME: /root}

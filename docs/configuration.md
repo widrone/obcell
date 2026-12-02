@@ -91,7 +91,7 @@ changed sources trigger a rebuild. The exception is MongoDB: a box keeps its ser
 
 | Tag | Runs |
 |---|---|
-| `base docker tailscale open5gs sdr ocudu srsue Obcell openlive intercom owntracks monitoring control` | that role |
+| `base docker tailscale open5gs sdr ocudu srsue Obcell openlive intercom owntracks monitoring control crew` | that role |
 | `core`, `ran`, `web` | groups of roles |
 | `frontdoor` | only the Caddy sites, Homepage links, runbook table and WebUI listen address |
 | `homepage` | only the Homepage link-rewrite script |
@@ -160,3 +160,32 @@ them later.
 
 Funnel uses port 10000 because it only offers 443, 8443 and 10000, and Caddy already serves 443
 and 8443 on the tailnet name.
+
+## Crew onboarding
+
+`crew_enabled: true` (default) adds a **Crew** tile to the portal: `https://<name>/crew/`, behind the operator
+login. Pick a production (create it in Open Live Studio first), then add people:
+
+- **Guest:** an Open Live guest slot and invite. Their page has the join button and an OwnTracks QR code.
+- **Camera operator, SRT:** their own SRT listener port (`crew_srt_ports`, default 9010–9049/UDP) and
+  passphrase. The port is open only while the production is live.
+- **Camera operator, browser:** like a guest, for a phone or laptop camera.
+
+Camera operators also get buttons for the lines of the linked Intercom production (chosen per production
+on the dashboard; default: the one with the same name). Everyone gets an OwnTracks setup with their name and
+a two-letter tracker ID.
+
+Each person's page is `https://<name>/crew/p/<token>`. No login is needed; the token is the key. Removing
+the person revokes the invite and deletes the Open Live source, which kills the page. Guest invites last at
+most 7 days; **Renew invite** on the person's page makes a new one. The data lives in
+`/var/lib/obcell-crew/crew.db` (mode 600; it holds SRT passphrases and invite tokens).
+
+Pages, invites and SRT ports work on the LAN and the tailnet. Phones need the Obcell root CA
+(`~/openlive/openlive-root-ca.crt`) to open the pages without a warning.
+
+| Setting | Default | |
+|---|---|---|
+| `crew_enabled` | `true` | needs `openlive_enabled` |
+| `crew_port` | `9105` | 127.0.0.1 only |
+| `crew_srt_ports` | `[9010, 9049]` | one per SRT camera operator |
+| `crew_max_mixer_inputs` | `16` | `video_in_0` … `video_in_15` |

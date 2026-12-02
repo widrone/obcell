@@ -210,6 +210,14 @@ https://{{ obcell_lan_ip }}, http://{{ obcell_lan_ip }}, http://{{ obcell_mdns_n
 {{ ((obcell_names_ip | obcell_urls(5443)) + (obcell_names | obcell_urls)) | join(', ') }} {
 	tls internal
 	import monitoring_login
+{% if crew_enabled %}
+	# Crew members' own pages (roles/crew): no login, the random token in the path is the key.
+	redir /crew /crew/
+	handle /crew/p/* {
+		uri strip_prefix /crew
+		reverse_proxy 127.0.0.1:{{ crew_port }}
+	}
+{% endif %}
 	handle {
 		forward_auth 127.0.0.1:9091 {
 			uri /authelia/api/authz/forward-auth
@@ -223,6 +231,12 @@ https://{{ obcell_lan_ip }}, http://{{ obcell_lan_ip }}, http://{{ obcell_mdns_n
 		handle_path /radio/* {
 			reverse_proxy 127.0.0.1:9104
 		}
+{% if crew_enabled %}
+		# Crew dashboard (Homepage tile): add and remove people; POSTs need Remote-User and our Origin.
+		handle_path /crew/* {
+			reverse_proxy 127.0.0.1:{{ crew_port }}
+		}
+{% endif %}
 		reverse_proxy 127.0.0.1:3002
 	}
 }

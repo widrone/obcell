@@ -146,6 +146,14 @@ owntracks_funnel_port: 10000                    # Funnel only offers 443, 8443 a
 owntracks_funnel_local_port: 8084               # Caddy's plain-HTTP listener on 127.0.0.1 that Funnel forwards to
 owntracks_recorder_port: 8083                   # the Recorder itself, 127.0.0.1 only
 
+# Crew onboarding (roles/crew): the dashboard at https://<name>/crew/ (operator login) adds and removes the
+# people who contribute signals; each gets a personal page at /crew/p/<token> (no login, the token is the key).
+crew_enabled: true                              # needs openlive_enabled
+crew_unit: obcell-crew
+crew_port: 9105                                 # 127.0.0.1 only; Caddy is the front door
+crew_srt_ports: [9010, 9049]                    # one SRT listener (UDP) per camera operator, open while the production is live
+crew_max_mixer_inputs: 16
+
 # Authelia operator logins. Password hashes are generated into secrets/<host>/ on first run.
 authelia_users:
   - name: operator

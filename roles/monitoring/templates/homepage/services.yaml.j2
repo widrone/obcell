@@ -27,6 +27,13 @@
           src: /control/
           classes: h-16
           allowScrolling: "no"
+{% if crew_enabled %}
+    - Crew:
+        icon: mdi-account-group
+        description: Add and remove guests and camera operators · their links, SRT feeds, Intercom and OwnTracks
+        href: https://{{ obcell_link_host }}/crew/
+        siteMonitor: http://127.0.0.1:{{ crew_port }}/health
+{% endif %}
     - Open5GS core:
         icon: mdi-server-network
         description: 4G EPC + 5G core · subscribers and SIMs in the WebUI
