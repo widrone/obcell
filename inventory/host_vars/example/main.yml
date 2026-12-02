@@ -26,6 +26,8 @@ cell:
 
 srsue_enabled: true
 rtlsdr_enabled: true
+# tunnel_enabled: true                # crew from any network through Cloudflare (docs/configuration.md)
+# tunnel_mode: quick                  # or named, with tunnel_hostname and secrets/<host>/cloudflare_tunnel_token
 usb2_roothub_no_autosuspend: true   # this NUC's USB2 root hub loops in runtime suspend
 obcell_cpu_note: "CPUs 2-3 are the hyper-thread siblings of 0-1 (i5-6260U, 2 cores / 4 threads)."
 
