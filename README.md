@@ -10,7 +10,9 @@ What a finished Obcell gives you:
 |---|---|
 | A private 4G/5G cell | Open5GS core and an OCUDU gNB driving the SDR (band n40 on the reference Obcell) |
 | Remote production | Open Live Studio (vision mixer, guests over WHIP), Open Intercom, and radio-into-intercom |
-| A portal | Homepage with status tiles and on-air buttons, all behind one login (Caddy + Authelia) |
+| Crew onboarding | One form starts a production from a roster. Guests, camera operators (SRT, phone or OBS/Larix) and staff each get a personal page with their feed, talkback and location setup |
+| Crew from any network | Optional Cloudflare Tunnel: personal pages, guest joins, encoders and talkback work without Tailscale and with no open ports |
+| A portal | Homepage (production, then radio and cell, then monitoring) with status tiles and on-air buttons, all behind one login (Caddy + Authelia) |
 | Monitoring | Grafana dashboards, Prometheus alerts, ntopng traffic, an OpenWebRX spectrum view |
 | Crew locations | OwnTracks: phones report where they are, from anywhere; set up with one QR scan, live map behind the login |
 | A runbook | the `obcell` command on the box (`obcell status`, `obcell backup`, `obcell onair`, …) |
@@ -28,10 +30,11 @@ without changing anything.
 
 - **A PC** with 4+ CPU threads (the gNB gets half of them), 8 GB+ RAM, an SSD, and
   Ubuntu Server LTS. The reference Obcell is an Intel NUC with an i5-6260U and
-  15 GB of RAM.
+  15 GB of RAM; the dev box is an HP ProDesk 405 G8 (Ryzen 3 5300GE, 14 GB) on 26.04.
 - **An SDR** supported by an entry in `group_vars/all/sdr.yml`: LimeSDR Mini or USB, a
   USRP B2xx or X3xx, or `zmq`, which is no hardware at all and is used for tests.
-- Optional: an RTL-SDR dongle for the spectrum view, and a Tailscale account for remote access.
+- Optional: an RTL-SDR dongle for the spectrum view, a Tailscale account for remote access, and a
+  Cloudflare account if crew outside your network should reach the Obcell through a named tunnel.
 
 ### Ubuntu releases
 
@@ -92,7 +95,37 @@ runbook (addresses, ports, where files live, what to do when something breaks).
 obcell status          # cell, core, containers, alerts, Tailscale, host — one screen
 obcell onair           # start the cell (asks first)    obcell offair   # stop it
 obcell backup          # subscribers, productions, configs and the CA -> ~/obcell-backups
+obcell slides          # re-render the Homepage slides from ~/presentation
 ```
+
+## Running a production
+
+Open **Crew** on Homepage (`https://<obcell>/crew/`), open **Quick production**, give it a name and
+Intercom lines, and type the people, one per line:
+
+```
+Kari Nordmann, guest
+Ola, camera
+Per, camera phone
+Eva, encoder
+Anne Berg, Director
+```
+
+`camera` sends SRT from a camera or encoder, `camera phone` sends WHIP from the phone's browser,
+`encoder` sends WHIP from OBS 30+ or Larix, and any other word makes a staff member with that
+position. Then press **Create production**. That creates the Open Live and Intercom productions, the guest
+invites and one personal page per person, and goes live. Send each person their link (or QR code). **End**
+takes it all down again. The Studio panels still work for everything the form doesn't do.
+
+### Crew from any network (optional)
+
+With `tunnel_enabled: true` the Obcell makes an outbound connection to Cloudflare, and the
+personal links work from anywhere, without Tailscale. Only token-gated paths are public (personal
+pages, guest joins, OwnTracks reporting); the dashboard, Studio and everything else stay on the
+LAN/tailnet. `tunnel_mode: quick` needs no account but gets a new name on every restart;
+`named` uses your own domain. Talkback from outside goes through the talk bridge, and SRT cameras
+can't use a tunnel (use the encoder role). Setup and limits:
+[docs/configuration.md](docs/configuration.md#cloudflare-tunnel-crew-from-any-network).
 
 ## Secrets, backups, new hardware
 
@@ -178,9 +211,10 @@ upgrade.yml           moves an older Obcell's MongoDB up, one major at a time (d
 inventory/            your Obcells (git-ignored, written by install.sh) + host_vars/example
 group_vars/all/       defaults for every Obcell: main.yml, SDR profiles, web names, secrets
 roles/                one role per part: base, docker, tailscale, open5gs, sdr, ocudu, srsue,
-                      obcell_cli, openlive, intercom, owntracks, monitoring, cell_control (+ common helpers)
+                      obcell_cli, openlive, intercom, crew, tunnel, owntracks, monitoring,
+                      cell_control (+ common helpers)
 filter_plugins/       small Jinja helpers (CPU lists, URLs)
-tests/                test matrix, LXD harness, unit tests
+tests/                test matrix, LXD harness, unit tests (filters, crew service)
 docs/                 configuration, testing, upgrades, Ubuntu releases, tasks
 ```
 

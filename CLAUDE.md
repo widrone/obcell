@@ -39,6 +39,12 @@ file holds the rules and working notes for agents.
 6. **Ask first** before anything outward-facing or hard to undo: deleting containers
    someone else made, changing GitHub settings, touching an Obcell's data, or installing system
    packages on a machine that isn't a test container.
+7. **The Cloudflare Tunnel is a door to the internet.**
+   - Turning it on (`tunnel_enabled`) or switching it to a named tunnel on any Obcell is the human's call.
+   - Caddy's public site (`http://:8095` in `roles/openlive/templates/caddy/Caddyfile.j2`) serves only
+     token-gated paths; everything else must stay 404. Adding a path to it needs the human's OK, and
+     `verify.yml`'s public-site checks must cover it.
+   - Pages served there must not link to LAN or tailnet names (`person_sections(..., public=True)`).
 
 ## Picking up work
 
@@ -57,7 +63,7 @@ file holds the rules and working notes for agents.
 ./bootstrap.sh && . ./activate               # controller venv (ansible-core picked by Python version)
 ansible-lint                                  # must pass (production profile)
 ansible-playbook --syntax-check site.yml verify.yml restore.yml reset.yml upgrade.yml
-python3 -m unittest discover -s tests/unit    # filter plugin tests
+python3 -m unittest discover -s tests/unit    # filter plugins + crew service (stdlib only)
 shellcheck -S warning -x bootstrap.sh install.sh tests/matrix.sh tests/lxd/*.sh
 
 tests/lxd/setup-host.sh                       # once per test machine (the dev box, or any LXD host)
@@ -66,6 +72,10 @@ tests/lxd/run.sh 24.04 shell                  # poke around inside a test contai
 tests/lxd/radio-smoke.sh 24.04                # NG Setup + UE end to end (ZeroMQ only)
 
 ansible-playbook site.yml --limit <host> --check --diff   # on the Obcell itself: drift report, read-only
+
+# dev box only
+ansible-playbook site.yml --limit obcell --tags crew,web  # deploy one part; tags are in site.yml
+ansible-playbook site.yml --limit obcell -e openlive_rebuild=true   # force an image rebuild after a patch
 ```
 
 ## How the repo works
@@ -95,6 +105,21 @@ ansible-playbook site.yml --limit <host> --check --diff   # on the Obcell itself
   Release-specific choices are variables (`mongodb_repo_release`, `mongodb_version`, the SDR
   profile's `myriadrf_ppa`), never `when:` branches spread across roles.
 - **A new radio** means a new entry in `group_vars/all/sdr.yml`.
+- **Upstream sources with local patches** (Open Live, Intercom) go through
+  `roles/common/tasks/git_patched.yml`: pinned commit, patches from `roles/<role>/files/patches/`.
+  Inside a loop, read `git_patched_any_changed` (reset it before the loop), never
+  `git_patched_changed`, which only holds the last repo's answer.
+- **The crew service** (`roles/crew/files/crew.py`) is one stdlib-only Python file that must also run
+  on 22.04's Python 3.10: no same-quote nested f-strings, no new dependencies. It talks to the Open Live
+  and Intercom APIs on 127.0.0.1; HTML is escaped with `E_()`, inline confirm dialogs with `js_confirm()`.
+- **The bridges** (`roles/intercom/files/radio-bridge`, `talk-bridge`) use aiortc. Their crypto
+  dependencies are pinned in `requirements.txt`: keep both in step.
+- **Homepage** (`roles/monitoring/templates/homepage/`): group order comes from `layout` in
+  `settings.yaml.j2`; group names must match it exactly. Homepage reads its settings only at start
+  (the role restarts it).
+- **Slides:** the source is `roles/monitoring/files/presentation/NN-*.html`, and the rendered PNGs
+  are committed next to them. After editing, render (`obcell slides` on a box does it with the
+  Playwright image) and commit the PNGs; check that nothing overflows the 1920×1080 frame.
 
 ## Traps already found (don't rediscover them)
 
@@ -113,11 +138,29 @@ ansible-playbook site.yml --limit <host> --check --diff   # on the Obcell itself
 - **`cmd | grep -q` under `set -o pipefail`** fails at random (exit 141) when `cmd` writes
   more after grep has exited, e.g. `lxc info`. Ask for the value directly
   (`lxc list "^name$" --format csv -c s`) or use `grep … >/dev/null`.
+- **Homepage group names with `&`** don't match the `layout` keys, so the order is silently ignored.
+  The group is "Radio and cell".
+- **Open Live revokes a production's guest invites when it's deactivated** (also after its own
+  restart). The crew service renews them on go-live and page view (`ensure_invites`).
+- **The Intercom manager refuses to delete a production that has participants** (409), and the radio
+  bridge sits on every line called Radio. End removes WHIP/WHEP participants first and retries
+  (`ic_delete`).
+- **aiortc with newer pyOpenSSL/cryptography** (26.5 / 51) completes ICE but never DTLS. Keep the pins.
+- **The Intercom SFU is ICE-lite on a private address:** remote browsers can't reach it, not even via
+  TURN. Remote talkback goes through the talk bridge; don't put the Intercom web app on the tunnel.
+- **SRT can't go through the tunnel** (UDP). Remote cameras use the WHIP encoder role.
+- **Quick tunnels get a new name on every restart**, so links sent earlier stop working. The crew
+  service reads the current name from cloudflared's `/quicktunnel` metrics endpoint.
+- **Strom's guest DTLS fails with the aiortc test client**, on the LAN as well. That's test-client
+  interop, not the tunnel: test encoders with real OBS or Larix.
+- **Systemd units new in a run** don't exist in check mode: guard "service running" tasks with
+  `when: not (ansible_check_mode and <unit task> is changed)`.
 - **`ansible_connection: local`** changes the machine it runs on. The "Right machine?"
   guard (`tasks/right_host.yml`) stops a run on the wrong box. Don't weaken it.
 
 ## The Obcell box at runtime
 
-The generated runbook on an Obcell is `~/obcell/README.md`. It covers addresses, ports, files,
-services and troubleshooting. The `obcell` CLI there is generated from
+The generated runbook on an Obcell is `~/obcell/README.md` (from
+`roles/obcell_cli/templates/README.md.j2`; update it with any new service, port or procedure). It covers
+addresses, ports, files, services and troubleshooting. The `obcell` CLI there is generated from
 `roles/obcell_cli/templates/obcell.j2`.
