@@ -54,7 +54,7 @@ TALK = C.get("talk_bridge")         # http://127.0.0.1:9106, or null
 TURN = C.get("turn")                # {"key_id", "api_token", "ttl"} for Cloudflare TURN, or null (STUN only)
 STUN = [{"urls": ["stun:stun.cloudflare.com:3478"]}]
 WHIP_INGESTS = ("whip", "whipenc")  # both are Open Live guest slots with an invite
-TALKS = {}                          # talk bridge session id -> person token
+TALK_LOCK = threading.Lock()        # guards the talks table: a session is registered only while its person exists
 LOCK = threading.Lock()             # serialises changes (port / mixer input allocation)
 MAX_INPUTS = int(C.get("max_mixer_inputs", 16))
 INVITE_TTL = 7 * 86400              # Open Live's maximum
@@ -78,6 +78,7 @@ def init_db():
               source_id TEXT, srt_port INTEGER, srt_passphrase TEXT,
               invite_id TEXT, invite_token TEXT, invite_expires TEXT, created INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS links (production_id TEXT PRIMARY KEY, intercom_id TEXT);
+            CREATE TABLE IF NOT EXISTS talks (sid TEXT PRIMARY KEY, token TEXT NOT NULL);
             """)
             # added with quick productions: staff positions, and which Intercom productions we made ourselves
             if "position" not in {r[1] for r in con.execute("PRAGMA table_info(people)")}:
@@ -274,6 +275,8 @@ def delete_person(pid_row):
         if not errors:
             with db() as con:
                 con.execute("DELETE FROM people WHERE id=?", (pid_row,))
+    if not errors:
+        revoke_talks(p["token"])   # after the row is gone, so a talk session being set up now can't slip through
     return errors
 
 
@@ -961,27 +964,69 @@ def talk_start(token, body):
     sdp = body.get("sdp")
     if not isinstance(sdp, str) or not sdp.startswith("v=0") or len(sdp) > 65536:
         return 400, {"error": "bad offer"}
-    if sum(1 for t in TALKS.values() if t == token) >= 3:
-        return 429, {"error": "too many open talk sessions on this link"}
+    with TALK_LOCK, db() as con:
+        if con.execute("SELECT COUNT(*) FROM talks WHERE token=?", (token,)).fetchone()[0] >= 3:
+            return 429, {"error": "too many open talk sessions on this link"}
     try:
         r = api(TALK, "POST", "/sessions", {"production": str(icp["productionId"]), "line": line, "name": p["name"],
                                             "sdp": sdp, "iceServers": ice_servers()}, timeout=40)
     except ApiError as e:
         return 502, {"error": str(e)[:200]}
-    TALKS[r["id"]] = token
+    # Setting up the session can take seconds: the person may have been removed meanwhile. Check again and register
+    # under TALK_LOCK. delete_person deletes the row first and then reaps under the same lock, so either this sees the
+    # row gone, or the reaping sees this session.
+    with TALK_LOCK, db() as con:
+        registered = con.execute("SELECT 1 FROM people WHERE token=?", (token,)).fetchone() is not None
+        if registered:
+            con.execute("INSERT OR REPLACE INTO talks (sid, token) VALUES (?, ?)", (r["id"], token))
+    if not registered:
+        close_talk(r["id"])
+        return 404, {"error": "no talkback for this link"}
     print(f"{time.strftime('%F %T')} talk {p['name']} line {line} ({r['id']})", flush=True)
     return 201, {"id": r["id"], "sdp": r["sdp"]}
 
 
-def talk_stop(token, sid):
-    if TALKS.get(sid) != token:
-        return 404, {"error": "no such session"}
-    TALKS.pop(sid, None)
+def close_talk(sid):
     try:
         api(TALK, "DELETE", f"/sessions/{urllib.parse.quote(sid)}", ok404=True)
     except ApiError:
         pass
+
+
+def talk_stop(token, sid):
+    with TALK_LOCK, db() as con:
+        if not con.execute("DELETE FROM talks WHERE sid=? AND token=?", (sid, token)).rowcount:
+            return 404, {"error": "no such session"}
+    close_talk(sid)
     return 200, {"ok": True}
+
+
+def revoke_talks(token):
+    """A removed person's talkback ends now, not when they hang up."""
+    with TALK_LOCK, db() as con:
+        sids = [r[0] for r in con.execute("SELECT sid FROM talks WHERE token=?", (token,))]
+        con.execute("DELETE FROM talks WHERE token=?", (token,))
+    for sid in sids:
+        close_talk(sid)
+    if sids:
+        print(f"{time.strftime('%F %T')} talk revoked {len(sids)} session(s) of a removed person", flush=True)
+    return sids
+
+
+def prune_talks():
+    """At start: forget sessions the bridge no longer has (it restarted), and end any whose person is gone."""
+    if not TALK:
+        return
+    try:
+        live = {x["id"] for x in api(TALK, "GET", "/status").get("sessions", [])}
+    except (ApiError, KeyError, TypeError, AttributeError):
+        return
+    with TALK_LOCK, db() as con:
+        rows = con.execute("SELECT t.sid, p.id FROM talks t LEFT JOIN people p ON p.token = t.token").fetchall()
+        con.executemany("DELETE FROM talks WHERE sid=?", [(sid,) for sid, pid in rows if sid not in live or pid is None])
+    for sid, pid in rows:
+        if sid in live and pid is None:
+            close_talk(sid)
 
 
 def person_json(p, host, live=False):
@@ -1216,4 +1261,5 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     init_db()
+    prune_talks()
     ThreadingHTTPServer(("127.0.0.1", int(C["port"])), Handler).serve_forever()

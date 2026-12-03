@@ -44,6 +44,85 @@ class Roster(unittest.TestCase):
         with self.assertRaises(crew.ApiError):
             crew.parse_roster("\n".join(f"P{i}, guest" for i in range(61)))
 
+class TalkRevocation(unittest.TestCase):
+    """Removing a person ends their talkback at once, including a session still being set up (issue #6)."""
+    OFFER = "v=0\r\n"
+
+    def setUp(self):
+        crew.init_db()
+        self.calls, self.n = [], 0
+        self.saved = (crew.api, crew.talk_lines, crew.TALK)
+        self.on_create = None
+        crew.TALK = "http://talk"
+        crew.talk_lines = lambda p: ({"productionId": 7}, [{"id": 1, "name": "Talkback"}])
+
+        def fake_api(base, method, path, body=None, **kw):
+            self.calls.append((method, path))
+            if base == crew.TALK and method == "POST":
+                self.n += 1
+                if self.on_create:
+                    self.on_create()
+                return {"id": f"s{self.n}", "sdp": "v=0"}
+            if base == crew.TALK and method == "GET":
+                return {"sessions": [{"id": sid} for sid in self.bridge_live]}
+            return None
+        crew.api = fake_api
+        self.bridge_live = []
+        with crew.db() as con:
+            con.execute("DELETE FROM talks")
+            con.execute("DELETE FROM people")
+            cur = con.execute("INSERT INTO people (token,name,tid,role,ingest,production_id,created) "
+                              "VALUES ('tok','Ann','AN','camera','srt','prod-1',0)")
+            self.pid = cur.lastrowid
+
+    def tearDown(self):
+        crew.api, crew.talk_lines, crew.TALK = self.saved
+
+    def start(self):
+        return crew.talk_start("tok", {"line": "1", "sdp": self.OFFER})
+
+    def closed(self):
+        return [path for method, path in self.calls if method == "DELETE" and path.startswith("/sessions/")]
+
+    def test_delete_ends_active_sessions(self):
+        self.assertEqual(self.start()[0], 201)
+        self.assertEqual(self.start()[0], 201)
+        self.assertEqual(crew.delete_person(self.pid), [])
+        self.assertEqual(sorted(self.closed()), ["/sessions/s1", "/sessions/s2"])
+        with crew.db() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM talks").fetchone()[0], 0)
+
+    def test_delete_while_session_is_being_set_up(self):
+        # the person is removed while the bridge is still connecting: the new session must be closed, not registered
+        self.on_create = lambda: crew.delete_person(self.pid)
+        code, body = self.start()
+        self.assertEqual(code, 404, body)
+        self.assertEqual(self.closed(), ["/sessions/s1"])
+        with crew.db() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM talks").fetchone()[0], 0)
+
+    def test_sessions_survive_a_crew_restart(self):
+        # sessions are in the database, so a restart (every deploy) doesn't lose track of them
+        self.assertEqual(self.start()[0], 201)
+        self.bridge_live = ["s1"]
+        crew.prune_talks()
+        crew.delete_person(self.pid)
+        self.assertEqual(self.closed(), ["/sessions/s1"])
+
+    def test_prune_forgets_sessions_the_bridge_lost(self):
+        self.assertEqual(self.start()[0], 201)
+        crew.prune_talks()   # the bridge restarted and has none
+        with crew.db() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM talks").fetchone()[0], 0)
+
+    def test_limit_and_stop(self):
+        for _ in range(3):
+            self.assertEqual(self.start()[0], 201)
+        self.assertEqual(self.start()[0], 429)
+        self.assertEqual(crew.talk_stop("other", "s1")[0], 404)
+        self.assertEqual(crew.talk_stop("tok", "s1")[0], 200)
+        self.assertEqual(self.start()[0], 201)
+
 
 class Helpers(unittest.TestCase):
     def test_openlive_fwd(self):
