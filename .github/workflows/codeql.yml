@@ -1,0 +1,35 @@
+# Code scanning (CodeQL): results under Security -> Code scanning. Runs on pushes to main, on pull requests and
+# weekly (new queries find old code). Python covers the stdlib services (crew, MCP, bridges, filter plugins);
+# actions covers these workflows. Triage: docs/testing.md#code-scanning.
+name: codeql
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write   # upload results
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, actions]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-and-quality
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}
