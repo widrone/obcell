@@ -620,8 +620,16 @@ input,select{font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var
 .qr.sm{width:min(100%,9rem)}.grid2{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
 .big{font-size:1.15rem;font-weight:650}.step{display:grid;gap:8px}
 textarea{font:inherit;font-size:.9rem;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);width:100%;min-height:9rem}
-.quick{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}.quick label{display:grid;gap:3px;font-size:.75rem;color:var(--muted)}
-.quick .wide{grid-column:1/-1}.check{display:flex!important;gap:6px;align-items:center;font-size:.9rem!important;color:var(--fg)!important}
+.quick{display:grid;gap:12px;grid-template-columns:1fr 1fr}.quick label{display:grid;gap:3px;font-size:.75rem;color:var(--muted)}
+.quick .wide{grid-column:1/-1}.quick .hint{font-size:.72rem;color:var(--muted);font-weight:normal}
+.roster{display:grid;gap:12px;grid-template-columns:minmax(0,3fr) minmax(220px,2fr);align-items:start}
+.roles{margin:0;font-size:.8rem;display:grid;grid-template-columns:auto 1fr;gap:4px 10px;align-items:baseline;padding:8px 10px;border:1px solid var(--line);border-radius:8px}
+.roles dt{font-family:ui-monospace,monospace;color:var(--fg);white-space:nowrap}.roles dd{margin:0;color:var(--muted)}
+.roles .foot{grid-column:1/-1;margin-top:4px;padding-top:6px;border-top:1px solid var(--line);color:var(--muted)}
+.quick .go{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+.roles dt.any{font-family:inherit;font-style:italic;color:var(--muted)}
+.roster .roles{margin-top:1.3rem}
+@media (max-width:640px){.roster,.quick{grid-template-columns:1fr}.roster .roles{margin-top:0}}.check{display:flex!important;gap:6px;align-items:center;font-size:.9rem!important;color:var(--fg)!important}
 .note{border:1px solid var(--warn);border-radius:10px;padding:10px 12px}.note li{margin:2px 0}
 .bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
 .talk-lines{display:flex;gap:6px;flex-wrap:wrap}button.on{background:var(--ok);border-color:var(--ok);color:#04150b}
@@ -675,12 +683,19 @@ def quick_panel(open_):
 lines, adds everyone with their own page, and goes live. Switching and graphics stay in Open Live Studio.</p>
 <form method="post" action="quick" class="quick" onsubmit="this.querySelector('button').disabled=true;this.querySelector('button').textContent='Setting up…'">
 <label>Production name<input name="name" required maxlength="100" placeholder="Saturday match"></label>
-<label>Intercom lines (comma separated){'' if IC else ' · Intercom is off'}<input name="lines" maxlength="400" value="Talkback, Production, Radio"{'' if IC else ' disabled'}></label>
-<label class="wide">People, one per line: <span class="mono">Name, role</span> · roles: <b>guest</b>, <b>camera</b> (SRT encoder),
-<b>camera phone</b> (browser), <b>encoder</b> (OBS/Larix over WHIP), or a position (<b>director</b>, <b>producer</b>, <b>audio</b>, …) for production staff · optional third field: tracker ID
-<textarea name="roster" placeholder="{QUICK_PLACEHOLDER}"></textarea></label>
-<label class="check"><input type="checkbox" name="golive" value="1" checked> Go live now</label>
-<div><button class="primary">Create production</button></div></form></details></section>'''
+<label><span>Intercom lines <span class="hint">· comma separated{'' if IC else ' · Intercom is off'}</span></span><input name="lines" maxlength="400" value="Talkback, Production, Radio"{'' if IC else ' disabled'}></label>
+<div class="wide roster">
+<label><span>People <span class="hint">· one per line: <span class="mono">Name, role</span></span></span><textarea name="roster" placeholder="{QUICK_PLACEHOLDER}"></textarea></label>
+<dl class="roles" aria-label="Roles">
+<dt>guest</dt><dd>joins from a browser</dd>
+<dt>camera</dt><dd>SRT encoder</dd>
+<dt>camera phone</dt><dd>phone camera in the browser</dd>
+<dt>encoder</dt><dd>OBS or Larix over WHIP</dd>
+<dt class="any">anything else</dt><dd>production staff: director, producer, audio, …</dd>
+<dd class="foot">Optional third field: a 2-letter map tracker ID (default: initials), e.g. <span class="mono">Ola Hansen, camera, OL</span></dd>
+</dl></div>
+<div class="wide go"><button class="primary">Create production</button>
+<label class="check"><input type="checkbox" name="golive" value="1" checked> Go live now</label></div></form></details></section>'''
 
 
 def admin_page(handler, error="", notes=""):
