@@ -298,10 +298,52 @@ TOOLS = {
 }
 
 
+# These run the obcell command, which uses sudo (docker, journalctl). Offered only when the operator's sudo works
+# without a password (the role checks and sets "cli_sudo"); otherwise they could only fail.
+CLI_TOOLS = {"obcell_status", "list_containers", "get_logs", "restart_service", "take_backup"}
+
+
+def offered(name):
+    t = TOOLS.get(name) if isinstance(name, str) else None
+    return bool(t) and (t[1] or not C.get("read_only")) and (name not in CLI_TOOLS or C.get("cli_sudo", True))
+
+
+class BadArgs(Exception):
+    pass
+
+
+TYPES = {"string": str, "integer": int, "boolean": bool, "array": list, "object": dict}
+
+
+def check_args(name, args):
+    """Enforce the advertised input schema before anything runs: required fields, no unknown ones, types, enums.
+    (A missing or string "live" must not silently mean "stop" or "go live".)"""
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        raise BadArgs("arguments must be an object")
+    _f, _ro, _d, _desc, props, req = TOOLS[name]
+    missing = [k for k in req if k not in args]
+    if missing:
+        raise BadArgs(f"missing required argument(s): {', '.join(missing)}")
+    for k, v in args.items():
+        spec = props.get(k)
+        if spec is None:
+            raise BadArgs(f"unknown argument {k!r} (allowed: {', '.join(props) or 'none'})")
+        want = TYPES[spec["type"]]
+        if not isinstance(v, want) or (want is int and isinstance(v, bool)):
+            raise BadArgs(f"{k} must be a {spec['type']}")
+        if "enum" in spec and v not in spec["enum"]:
+            raise BadArgs(f"{k} must be one of {', '.join(spec['enum'])}")
+        if want is list and not all(isinstance(x, str) for x in v):
+            raise BadArgs(f"{k} must be a list of strings")
+    return args
+
+
 def tool_list():
     out = []
     for name, (_f, ro, destructive, desc, props, req) in TOOLS.items():
-        if C.get("read_only") and not ro:
+        if not offered(name):
             continue
         out.append({"name": name, "description": desc,
                     "inputSchema": {"type": "object", "properties": props, "required": req, "additionalProperties": False},
@@ -310,13 +352,14 @@ def tool_list():
 
 
 def call_tool(name, args, who):
-    t = TOOLS.get(name)
-    if not t or (C.get("read_only") and not t[1]):
+    if not offered(name):
         raise KeyError(name)
-    shown = args or {}
+    t = TOOLS[name]
+    args = check_args(name, args)
+    shown = args
     log(f"{who} {name} {json.dumps(shown)[:300]}")
     try:
-        out = t[0](args or {})
+        out = t[0](args)
         text = out if isinstance(out, str) else json.dumps(out, indent=1)
         if len(text) > MAX_TEXT:
             text = text[:MAX_TEXT] + f"\n… ({len(text) - MAX_TEXT} more characters cut)"
@@ -330,14 +373,16 @@ def call_tool(name, args, who):
 INSTRUCTIONS = (f"This is {C.get('name', 'an Obcell')}: a private 5G/4G cell ({C.get('cell', 'radio cell')}) plus remote "
                 "production (Open Live Studio, Open Intercom, crew onboarding) and monitoring. Start with obcell_status. "
                 "To run a show: quick_production, then send each person their link from the result. The radio cell transmits "
-                "in licensed spectrum: you can read its state and take it off air, never put it on air.")
+                "in licensed spectrum: you can read its state and take it off air, never put it on air."
+                + ("" if C.get("cli_sudo", True) else " Status, container, log, restart and backup tools are not offered: "
+                   "the operator's sudo needs a password on this box."))
 
 
 def handle(msg, who):
     """One JSON-RPC message in; the reply dict, or None for notifications and responses."""
     if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}
-    mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
+    mid, method, params = msg.get("id"), msg.get("method"), msg.get("params")
     if method is None or mid is None:
         return None   # a notification (initialized, cancelled) or a response to us: nothing to answer
 
@@ -347,6 +392,10 @@ def handle(msg, who):
     def err(code, text):
         return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": text}}
 
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
+        return err(-32602, "params must be an object")
     if method == "initialize":
         want = params.get("protocolVersion")
         return ok({"protocolVersion": want if want in VERSIONS else VERSIONS[0],
@@ -362,9 +411,21 @@ def handle(msg, who):
             return ok(call_tool(params.get("name"), params.get("arguments"), who))
         except KeyError:
             return err(-32602, f"unknown tool {params.get('name')}")
+        except BadArgs as e:
+            return err(-32602, f"{params.get('name')}: {e}")
     if method in ("resources/list", "prompts/list"):
         return ok({method.split("/")[0]: []})
     return err(-32601, f"method not found: {method}")
+
+
+def safe_handle(msg, who):
+    """handle(), but an unexpected error becomes a JSON-RPC error instead of ending the session or the connection."""
+    try:
+        return handle(msg, who)
+    except Exception as e:  # noqa: BLE001
+        log(f"  -> internal error: {e!r}")
+        return {"jsonrpc": "2.0", "id": msg.get("id") if isinstance(msg, dict) else None,
+                "error": {"code": -32603, "message": "internal error"}}
 
 
 # ---------------------------------------------------------------- transports
@@ -424,9 +485,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
         who = f"http {self.headers.get('X-Forwarded-For') or self.client_address[0]}"
         if isinstance(msg, list):   # batches (2025-03-26)
-            out = [r for r in (handle(m, who) for m in msg) if r]
+            out = [r for r in (safe_handle(m, who) for m in msg) if r]
             return self.reply(200, out) if out else self.reply(202)
-        out = handle(msg, who)
+        out = safe_handle(msg, who)
         return self.reply(200, out) if out else self.reply(202)
 
     def log_message(self, *args):
@@ -443,7 +504,7 @@ def stdio():
         except ValueError:
             out = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
         else:
-            out = handle(msg, who)
+            out = safe_handle(msg, who)
         if out:
             sys.stdout.write(json.dumps(out) + "\n")
             sys.stdout.flush()

@@ -179,10 +179,10 @@
         - {url: "https://{{ obcell_lan_ip }}:5443/mcp", method: POST, body: {jsonrpc: "2.0", id: 1, method: tools/list}, status: [401]}
         - {url: "https://{{ obcell_lan_ip }}:5443/mcp", method: POST, body: {jsonrpc: "2.0", id: 1, method: tools/list}, status: [200], tools: true,
            headers: {Authorization: "Bearer {{ (mcp_cfg.content | b64decode | from_json).token }}"}}
-        - {url: "http://127.0.0.1:{{ crew_port }}/api/state", status: [403]}
+        - {url: "http://127.0.0.1:{{ crew_port }}/api/state", status: [403], crew: true}
       loop_control:
         label: "{{ item.method | default('GET') }} {{ item.url }}{{ ' (token)' if item.headers is defined else '' }}"
-      when: mcp_enabled | bool and (crew_enabled | bool or 'crew_port' not in item.url)
+      when: mcp_enabled | bool and (crew_enabled | bool or not item.crew | default(false))
 
     - name: Subscribers provisioned
       ansible.builtin.command: mongosh --quiet open5gs --eval 'print(db.subscribers.countDocuments())'

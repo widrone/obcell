@@ -1,6 +1,17 @@
 # MCP server for AI agents (127.0.0.1:{{ mcp_port }}): https://<LAN or tailnet name>/mcp with a bearer token, and
 # `obcell mcp` (stdio) over SSH. Runs as the operator and calls the obcell command, the crew API, cell control,
 # the radio bridge and Prometheus on this host. It can take the cell off air, never on air.
+# The status, container, log, restart and backup tools run the obcell command, which uses sudo. The service has no
+# terminal, so they only work when the operator's sudo needs no password; otherwise they are not offered.
+- name: Operator's sudo works without a password?
+  ansible.builtin.command: sudo -n true
+  become: true
+  become_user: "{{ obcell_user }}"
+  register: mcp_sudo
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
 - name: Program and config directories
   ansible.builtin.file:
     path: "{{ item.path }}"

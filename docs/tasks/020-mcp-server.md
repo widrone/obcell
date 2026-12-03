@@ -78,3 +78,15 @@ Design choices, made without a separate overview (the owner asked to build it):
     ("Bad request syntax"), first seen in verify.yml. The server now reads the body first, and there's a unit test
     for it. Crew and cell control use HTTP/1.0 (one request per connection), so they're unaffected.
   - **Still open:** a real client session (step 5) and the LXD matrix.
+- 2026-12-03, review of PR #4 (Copilot). All six points accepted and fixed:
+
+  | Point | Fix | Checked |
+  |---|---|---|
+  | verify.yml ran the crew API probe with crew off (the condition looked for `crew_port` in an already-templated URL) | item flag `crew: true` | verify.yml passes |
+  | `/api/state` handed out invites Open Live had revoked | it renews them first, like opening a personal page | stop, then `list_productions`: new guest link, and the invite exists in Open Live |
+  | encoder WHIP settings without a guest session | `/api/state` prepares the slot while the production is live; `encoder_ready` and a note otherwise | `encoder_ready: true` once active |
+  | CLI tools fail where sudo needs a password | the role checks `sudo -n true` as the operator; without it the 5 CLI tools are not offered | unit test; `cli_sudo: true` on obcell |
+  | tool arguments not checked against the schema (`live` missing meant stop, `"false"` meant go live) | required, unknown, types and enums checked before dispatch, -32602 | unit tests; live server refuses both |
+  | non-object `params` crashed stdio / dropped HTTP | -32602, and `safe_handle` turns any unexpected error into -32603 | unit tests; live server |
+
+  28 unit tests (also 3.10), ansible-lint 0/0, deploy then `changed=0`, verify.yml passed.

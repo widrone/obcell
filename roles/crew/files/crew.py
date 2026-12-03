@@ -984,7 +984,8 @@ def talk_stop(token, sid):
     return 200, {"ok": True}
 
 
-def person_json(p, host):
+def person_json(p, host, live=False):
+    """One person for the JSON API. live: the production is active, so an encoder's guest session can be prepared."""
     ph = public_host()
     out = {"id": p["id"], "name": p["name"], "role": p["role"], "position": p["position"] or "", "tracker_id": p["tid"],
            "feed": {"srt": "SRT", "whip": "browser/phone (WHIP)", "whipenc": "WHIP encoder (OBS, Larix)"}.get(p["ingest"], ""),
@@ -995,6 +996,10 @@ def person_json(p, host):
         if p["ingest"] == "whipenc":
             out["whip_urls"] = [u for _, u in encoder_urls(p)]
             out["whip_bearer_token"] = p["invite_token"]
+            out["encoder_ready"] = encoder_ready(p) if live else False   # WHIP needs a guest session: join for it
+            if not out["encoder_ready"]:
+                out["note"] = ("the encoder can push once the production is live: ask for the state again then "
+                               "(or open the person's page), which prepares its slot")
         else:
             out["guest_url"] = guest_url(host if host in C["openlive_names"] else C["openlive_host"], p)
     if p["srt_port"]:
@@ -1003,8 +1008,11 @@ def person_json(p, host):
 
 
 def state(host):
-    """Everything the dashboard shows, as JSON (GET /api/state)."""
+    """Everything the dashboard shows, as JSON (GET /api/state). Like opening the personal pages, it renews guest
+    invites Open Live revoked (stop, restart), so the links and tokens handed out are valid."""
     prods = ol_productions()
+    for prod in prods or []:
+        ensure_invites(prod["_id"])
     with db() as con:
         people = con.execute("SELECT * FROM people ORDER BY production_id, role DESC, name").fetchall()
         links = {r[0]: (r[1], r[2]) for r in con.execute("SELECT production_id, intercom_id, owned FROM links")}
@@ -1019,7 +1027,7 @@ def state(host):
         out["productions"].append({
             "id": pid, "name": prod.get("name"), "status": prod.get("status"),
             "intercom": {"id": str(ic_id), "name": icps.get(str(ic_id)), "made_here": bool(owned)} if ic_id else None,
-            "people": [person_json(p, host) for p in people if p["production_id"] == pid]})
+            "people": [person_json(p, host, prod.get("status") == "active") for p in people if p["production_id"] == pid]})
     if prods is not None:
         out["people_without_production"] = [person_json(p, host) for p in people if p["production_id"] not in known]
     return out

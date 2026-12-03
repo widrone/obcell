@@ -58,6 +58,34 @@ class Protocol(unittest.TestCase):
         self.assertEqual(rpc("tools/call", {"name": "nope"})["error"]["code"], -32602)
         self.assertEqual(rpc("bogus/method")["error"]["code"], -32601)
 
+    def test_arguments_checked_before_anything_runs(self):
+        bad = [("set_production_live", {"production": "p1"}),               # missing "live" must not mean "stop"
+               ("set_production_live", {"production": "p1", "live": "false"}),   # a string must not mean "go live"
+               ("add_person", {"production": "p", "name": "A", "role": "boss"}),
+               ("remove_person", {"person_id": True}),
+               ("quick_production", {"name": "x", "people": [1, 2]}),
+               ("cell_status", {"extra": 1}),
+               ("cell_status", [1])]
+        for name, args in bad:
+            r = rpc("tools/call", {"name": name, "arguments": args})
+            self.assertEqual(r.get("error", {}).get("code"), -32602, (name, args, r))
+
+    def test_bad_params_are_errors_not_crashes(self):
+        self.assertEqual(rpc("initialize", [1])["error"]["code"], -32602)
+        self.assertEqual(mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": [1]}, "t")["error"]["code"], -32602)
+        self.assertEqual(rpc("tools/call", {"name": ["x"]})["error"]["code"], -32602)
+        self.assertEqual(mcp.safe_handle("not an object", "t")["error"]["code"], -32600)
+
+    def test_no_cli_tools_without_passwordless_sudo(self):
+        mcp.C["cli_sudo"] = False
+        try:
+            names = {t["name"] for t in rpc("tools/list")["result"]["tools"]}
+            self.assertFalse(names & mcp.CLI_TOOLS)
+            self.assertIn("list_productions", names)
+            self.assertIn("error", rpc("tools/call", {"name": "get_logs", "arguments": {"name": "gnb"}}))
+        finally:
+            mcp.C["cli_sudo"] = True
+
     def test_tool_errors_are_results(self):
         r = rpc("tools/call", {"name": "get_logs", "arguments": {"name": "-f; rm -rf /"}})["result"]
         self.assertTrue(r["isError"])

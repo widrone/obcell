@@ -290,6 +290,10 @@ Not offered, by design:
 
 Tool arguments are checked: stacks come from a fixed list, and service and log names are plain names, so they can't become options.
 
+**Sudo.** The status, container, log, restart and backup tools run the `obcell` command, which uses sudo. The
+service has no terminal, so the role checks `sudo -n true` as the operator. If sudo needs a password there, those
+five tools are not offered; the rest still work.
+
 **Logging.** Every call is logged with its arguments (`obcell logs mcp`). Crew changes show as user `mcp-agent` in
 `obcell logs crew`.
 
