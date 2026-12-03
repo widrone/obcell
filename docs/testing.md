@@ -4,7 +4,8 @@ There are two kinds of tests, and they run in different places:
 
 | Test | Where | Time |
 |---|---|---|
-| Quick checks: ansible-lint, syntax check, filter unit tests, shellcheck | GitHub Actions on every push ([`.github/workflows/checks.yml`](../.github/workflows/checks.yml)), or locally | minutes |
+| Quick checks: ansible-lint, syntax check, unit tests, shellcheck | GitHub Actions on every push ([`.github/workflows/checks.yml`](../.github/workflows/checks.yml)), or locally | minutes |
+| Code scanning (CodeQL): Python and the workflows | GitHub Actions on pushes to main, pull requests and weekly ([`.github/workflows/codeql.yml`](../.github/workflows/codeql.yml)) | minutes |
 | Full install matrix: `tests/matrix.sh` | the **dev box** (`obcell`), or any machine with LXD | ~1–3 h per release the first time (the OCUDU gNB compiles), much less on re-runs |
 | Drift check of a real Obcell: `ansible-playbook site.yml --limit <Obcell> --check --diff` | the Obcell, read-only | minutes |
 
@@ -12,6 +13,19 @@ The dev box `obcell` (Ryzen 3 5300GE, 8 threads, 14 GB, 466 GB disk) is an Obcel
 repo is developed: deploy your branch to it and run the matrix there, one release at a time. Never run the
 matrix on the reference Obcell (4 threads, a live Obcell). An earlier rule kept all builds on a separate test
 machine; it came from slower hardware and is gone.
+
+## Code scanning
+
+CodeQL scans the Python files (crew, MCP server, bridges, filter plugins) and the GitHub workflows, with the
+`security-and-quality` queries. It doesn't see Python kept as Jinja templates (`control.py.j2`,
+`radio_bridge.py.j2`) or the JavaScript inside crew's HTML strings: review those by hand.
+
+- **Where:** the repository's Security → Code scanning page, and as checks on pull requests.
+- **Who:** the repository owner triages alerts.
+- **Triage:** fix real findings in a pull request that names the alert. Dismiss false positives in the GitHub UI
+  with a reason ("false positive" or "used in tests"), never by weakening the queries. A finding that needs more
+  work than one pull request becomes a task in `docs/tasks/`.
+- **Updates:** the workflow pins the action's major version (`@v4`). Moving to a new major is a normal change.
 
 ## The test machine
 
