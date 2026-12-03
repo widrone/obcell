@@ -80,6 +80,30 @@ class Helpers(unittest.TestCase):
         self.assertEqual(crew.initials("Kari Nordmann"), "KN")
         self.assertEqual(crew.initials("ola"), "OL")
 
+class ReferrerPolicy(unittest.TestCase):
+    """no-referrer makes browsers send "Origin: null" on POSTs, which the Origin checks refuse (every dashboard form
+    and talk call failed). same-origin keeps tokens in page URLs away from other sites and keeps the Origin header."""
+    def test_page_meta(self):
+        html = crew.page("t", "b")
+        self.assertIn('<meta name="referrer" content="same-origin">', html)
+        self.assertNotIn("no-referrer", html)
+
+    def test_header(self):
+        import threading
+        import urllib.error
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), crew.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            try:
+                r = urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/nope", timeout=5)
+            except urllib.error.HTTPError as e:
+                r = e
+            self.assertEqual(r.headers.get("Referrer-Policy"), "same-origin")
+        finally:
+            srv.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -632,7 +632,7 @@ textarea{font:inherit;font-size:.9rem;padding:6px 8px;border-radius:8px;border:1
 
 def page(title, body, narrow=False):
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-            f'<meta name="referrer" content="no-referrer"><title>{E_(title)}</title><style>{CSS}</style></head>'
+            f'<meta name="referrer" content="same-origin"><title>{E_(title)}</title><style>{CSS}</style></head>'
             f'<body><main class="{"narrow" if narrow else ""}">{body}</main></body></html>')
 
 
@@ -1086,7 +1086,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
+        # same-origin, not no-referrer: with no-referrer browsers send "Origin: null" on POSTs, and the Origin checks
+        # below refuse every form and talk call. Other sites still get no Referer (tokens in /p/ URLs stay private).
+        self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "
                          "form-action 'self'; frame-ancestors 'self'; script-src 'unsafe-inline'; connect-src 'self'; "
                          "media-src 'self' blob: mediastream:")
@@ -1162,6 +1164,7 @@ class Handler(BaseHTTPRequestHandler):
         if urllib.parse.urlsplit(self.path).path.startswith("/api/"):
             return self.api_post()
         if self.headers.get("Origin") not in C["origins"]:   # cross-site request protection
+            print(f"{time.strftime('%F %T')} {self.user()} refused POST {self.path}: bad origin {self.headers.get('Origin')!r}", flush=True)
             return self.send(403, "bad origin", "text/plain")
         length = min(int(self.headers.get("Content-Length") or 0), 16384)
         form = {k: v[0] for k, v in urllib.parse.parse_qs(self.rfile.read(length).decode(errors="replace")).items()}

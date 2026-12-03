@@ -166,6 +166,8 @@ ansible-playbook site.yml --limit obcell -e openlive_rebuild=true   # force an i
 - **HTTP/1.1 services behind Caddy must read the request body before answering,** even a 401. Caddy reuses
   its upstream connections, and an unread body is parsed as the next request ("Bad request syntax"). The
   stdlib services that use HTTP/1.0 close each connection, so they're safe.
+- **`Referrer-Policy: no-referrer` makes browsers send `Origin: null` on POSTs,** so every Origin check
+  refuses them (curl tests still pass). Pages with forms or `fetch` POSTs use `same-origin`.
 - **Systemd units new in a run** don't exist in check mode: guard "service running" tasks with
   `when: not (ansible_check_mode and <unit task> is changed)`.
 - **`ansible_connection: local`** changes the machine it runs on. The "Right machine?"
