@@ -220,6 +220,14 @@ https://{{ obcell_lan_ip }}, http://{{ obcell_lan_ip }}, http://{{ obcell_mdns_n
 		}
 	}
 {% endif %}
+{% if mcp_enabled %}
+	# MCP server for AI agents (roles/mcp): no Authelia login (agents can't do one); it checks its own bearer token.
+	handle /mcp {
+		reverse_proxy 127.0.0.1:{{ mcp_port }} {
+			header_up -Remote-User
+		}
+	}
+{% endif %}
 	handle {
 		forward_auth 127.0.0.1:9091 {
 			uri /authelia/api/authz/forward-auth

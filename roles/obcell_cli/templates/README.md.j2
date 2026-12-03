@@ -62,6 +62,9 @@ One Authelia login covers everything except Intercom guests.
 {% if tunnel_enabled %}
 | Cloudflare Tunnel | service `{{ tunnel_unit }}` (cloudflared, {{ tunnel_mode }}), target: the public Caddy site on 127.0.0.1:{{ tunnel_local_port }} in the Caddyfile |
 {% endif %}
+{% if mcp_enabled %}
+| MCP server (AI agents) | `/opt/{{ mcp_unit }}/obcell_mcp.py` (service `{{ mcp_unit }}`, 127.0.0.1:{{ mcp_port }}, `https://<name>/mcp`), token in `/etc/{{ mcp_unit }}/config.json` |
+{% endif %}
 | Slides | `~/presentation/NN-*.html` + `style.css` |
 | Local source patches | `~/obcell/patches/` |
 | Backups | `~/obcell-backups/` (`obcell backup`) |
@@ -105,6 +108,18 @@ Tailscale or the root CA. The dashboard shows the name{{ ' (a quick tunnel gets 
 - Not through it: SRT (UDP), the Intercom web app, and every dashboard (they stay LAN and tailnet).
 - Media is WebRTC with STUN; phones on some mobile networks need TURN, which is not set up for Open Live yet.
 - Status: `systemctl status {{ tunnel_unit }}`; the quick name: `curl -s 127.0.0.1:{{ tunnel_metrics_port }}/quicktunnel`.
+{% endif %}
+
+{% if mcp_enabled %}
+**AI agents (MCP):** `obcell mcp` shows how to connect a client (Claude Code, Claude Desktop, any MCP client): over HTTPS at
+`https://{{ obcell_link_host }}/mcp` with the bearer token it prints, or over SSH with `obcell mcp serve` as the command.
+- Agents can read status, alerts, metrics, logs, the cell's state and productions with everyone's links; run quick productions,
+  go live / stop / end, add and remove people, renew invites, switch the radio feed, restart a stack or service, take a backup,
+  and take the cell **off** air.{{ ' Read-only on this box (`mcp_read_only`).' if mcp_read_only else '' }}
+- They can never put the cell on air or enable it at boot, touch SIM subscribers, or run shell commands.
+- Every call is logged: `obcell logs mcp`. Crew changes also show in `obcell logs crew` as `mcp-agent`.
+- New token: delete `secrets/<host>/mcp_token` on the Ansible machine and run the playbook with `--tags mcp,cli`.
+- Not on the Cloudflare Tunnel: `/mcp` answers on the LAN and tailnet names only.
 {% endif %}
 
 **Edit the front door:**

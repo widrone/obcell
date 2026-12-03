@@ -173,11 +173,20 @@ cmd_ps() { for s in $(stack_args "${1:-all}"); do echo "== $s"; compose "$s" ps 
 # ---------------------------------------------------------------- logs
 cmd_logs() {
   local n=${1:-}; shift || true
-  [ -z "$n" ] && die "obcell logs <name> [-f]   e.g. gnb, open5gs-amfd, control, tailscale, caddy, authelia, open-live, strom, sfu, ntopng"
+  [ -z "$n" ] && die "obcell logs <name> [-f]   e.g. gnb, open5gs-amfd, control, tailscale[% if crew_enabled %], crew[% endif %][% if tunnel_enabled %], tunnel[% endif %][% if mcp_enabled %], mcp[% endif %], caddy, authelia, open-live, strom, sfu, ntopng"
   case "$n" in
     gnb|[= gnb_unit =]) sudo journalctl -u [= gnb_unit =] -n 200 --no-pager "$@" ;;
     control|[= control_unit =]) sudo journalctl -u [= control_unit =] -n 200 --no-pager "$@" ;;
     tailscale|tailscaled) sudo journalctl -u tailscaled -n 100 --no-pager "$@" ;;
+[% if crew_enabled %]
+    crew|[= crew_unit =]) sudo journalctl -u [= crew_unit =] -n 200 --no-pager "$@" ;;
+[% endif %]
+[% if tunnel_enabled %]
+    tunnel|cloudflared|[= tunnel_unit =]) sudo journalctl -u [= tunnel_unit =] -n 200 --no-pager "$@" ;;
+[% endif %]
+[% if mcp_enabled %]
+    mcp|[= mcp_unit =]) sudo journalctl -u [= mcp_unit =] -n 200 --no-pager "$@" ;;
+[% endif %]
     open5gs-*) sudo journalctl -u "$n" -n 200 --no-pager "$@" ;;
     *)
       local c
@@ -279,6 +288,46 @@ cmd_slides() {
   echo "published to https://$TS_NAME/images/presentation/ (Homepage bookmarks → Presentation)"
 }
 
+[% if mcp_enabled %]
+# ---------------------------------------------------------------- mcp
+# AI agents: `obcell mcp serve` is the MCP server over stdio (for `ssh <box> obcell mcp serve`); without an argument,
+# how to connect a client.
+cmd_mcp() {
+  local cfg=/etc/[= mcp_unit =]/config.json
+  case "${1:-}" in
+    serve) OBCELL_MCP_CONFIG=$cfg exec python3 -I /opt/[= mcp_unit =]/obcell_mcp.py --stdio ;;
+    "")
+      local token
+      token=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["token"])' "$cfg") || die "no $cfg (run the playbook with --tags mcp)"
+      cat <<EOF
+$(bold 'MCP server for AI agents')   service [= mcp_unit =]: $(systemctl is-active [= mcp_unit =])[% if mcp_read_only %] · read-only[% endif %]
+
+[% if obcell_tailnet_name %]
+  Over HTTPS on the tailnet (a public certificate: nothing to install on the client):
+[% else %]
+  Over HTTPS on the LAN (the client must trust the Obcell CA, ~/openlive/openlive-root-ca.crt):
+[% endif %]
+    URL     https://$TS_NAME/mcp
+    header  Authorization: Bearer $token
+    Claude Code:  claude mcp add --transport http obcell https://$TS_NAME/mcp \\
+                    --header "Authorization: Bearer $token"
+[% if not obcell_tailnet_name %]
+                  and start claude with NODE_EXTRA_CA_CERTS=<path to openlive-root-ca.crt>
+[% endif %]
+
+  Over SSH (no token, no CA; the SSH login is the key):
+    Claude Code:  claude mcp add obcell -- ssh $(id -un)@$TS_NAME obcell mcp serve
+    on this box:  claude mcp add obcell -- obcell mcp serve
+
+  Agents can read status, logs, metrics and productions, run productions and crew, restart stacks, take backups
+  and take the cell off air. They can never put it on air. Calls are logged: journalctl -u [= mcp_unit =]
+EOF
+      ;;
+    *) die "obcell mcp [serve]" ;;
+  esac
+}
+
+[% endif %]
 cmd_help() {
   cat <<EOF
 $(bold obcell) - operate the [= obcell_name =] Obcell (private 5G + remote production)          runbook: ~/obcell/README.md
@@ -299,6 +348,9 @@ $(bold obcell) - operate the [= obcell_name =] Obcell (private 5G + remote produ
   obcell owntracks                 QR code that sets up a phone's OwnTracks app (also on https://<name>:[= owntracks_https_port =]/join/)
 [% endif %]
   obcell slides                    re-render ~/presentation/*.html to PNG and publish on Homepage
+[% if mcp_enabled %]
+  obcell mcp [serve]               how AI agents connect (MCP); 'serve' is the server over stdio, for ssh
+[% endif %]
 EOF
 }
 
@@ -319,6 +371,9 @@ case "$cmd" in
   reload) cmd_reload "$@" ;;
   backup) cmd_backup ;;
   slides) cmd_slides ;;
+[% if mcp_enabled %]
+  mcp) cmd_mcp "$@" ;;
+[% endif %]
 [% if owntracks_enabled %]
   owntracks|join) cmd_owntracks ;;
 [% endif %]

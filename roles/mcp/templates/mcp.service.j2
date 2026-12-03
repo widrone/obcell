@@ -1,0 +1,16 @@
+[Unit]
+Description=Obcell MCP server for AI agents (127.0.0.1:{{ mcp_port }}, https://<name>/mcp)
+After=network.target docker.service
+
+[Service]
+# The operator's account: the tools run the same obcell command the operator types (it uses sudo for docker).
+User={{ obcell_user }}
+Group={{ obcell_user }}
+Environment=OBCELL_MCP_CONFIG=/etc/{{ mcp_unit }}/config.json
+Environment=HOME={{ obcell_home }}
+ExecStart=/usr/bin/python3 -I /opt/{{ mcp_unit }}/obcell_mcp.py
+Restart=on-failure
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

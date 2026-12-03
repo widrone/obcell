@@ -171,6 +171,14 @@ tunnel_local_port: 8095                         # Caddy's public site (plain HTT
 tunnel_metrics_port: 20241                      # cloudflared metrics, 127.0.0.1 only; /quicktunnel tells the crew service the quick name
 tunnel_turn_ttl: 86400                          # lifetime of the TURN credentials handed to browsers and the talk bridge (s)
 
+# MCP server (roles/mcp): AI agents see and run the stack (status, logs, metrics, productions, crew, restarts,
+# backups, off air; never on air). HTTP at https://<LAN or tailnet name>/mcp with a bearer token
+# (secrets/<host>/mcp_token), and `obcell mcp` (stdio) for agents that log in over SSH. Never on the Cloudflare Tunnel.
+mcp_enabled: true
+mcp_read_only: false                            # true: only the read tools (status, alerts, metrics, logs, productions)
+mcp_unit: obcell-mcp
+mcp_port: 9107                                  # 127.0.0.1 only; Caddy is the front door
+
 # Authelia operator logins. Password hashes are generated into secrets/<host>/ on first run.
 authelia_users:
   - name: operator

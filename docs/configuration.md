@@ -251,3 +251,51 @@ Optional TURN for talkback: a Cloudflare Realtime TURN key in `secrets/<host>/cl
 | `tunnel_metrics_port` | `20241` | cloudflared metrics, 127.0.0.1 only |
 | `tunnel_turn_ttl` | `86400` | seconds |
 | `talk_bridge_enabled` | crew + intercom | `talk_bridge_port` `9106`, 127.0.0.1 only |
+
+## MCP server (AI agents)
+
+`mcp_enabled: true` (the default) runs `obcell-mcp`, a [Model Context Protocol](https://modelcontextprotocol.io)
+server, so an AI agent can operate the Obcell the way the operator does on the dashboards. It is one Python file
+using only the standard library (`roles/mcp/files/obcell_mcp.py`). It runs as the operator, and calls the `obcell`
+command, the crew service's JSON API, cell control, the radio bridge and Prometheus, all on this host.
+
+| Setting | Default | |
+|---|---|---|
+| `mcp_enabled` | `true` | |
+| `mcp_read_only` | `false` | `true` offers only the read tools |
+| `mcp_port` | `9107` | 127.0.0.1 only; Caddy serves it as `/mcp` |
+| `secrets/<host>/mcp_token` | generated | the bearer token for HTTP clients; delete it and run `--tags mcp,cli` for a new one |
+
+**Connecting.** On the box, `obcell mcp` prints the URL, the token and the `claude mcp add` commands.
+
+- **HTTP:** `https://<LAN or tailnet name>/mcp` (also `:5443`), header `Authorization: Bearer <token>`. This is
+  MCP's Streamable HTTP transport, without sessions or server-sent events: one JSON-RPC message per POST, one JSON
+  reply. The tailnet name has a public certificate. On the LAN name the client must trust the Obcell CA.
+  Authelia doesn't guard `/mcp` (agents can't log in); the token does. Browsers from other sites are refused (Origin check).
+- **SSH (stdio):** `ssh <operator>@<obcell> obcell mcp serve` as the client's command. There's no token: the SSH
+  login is the key.
+- **Never through the Cloudflare Tunnel:** its public site doesn't serve `/mcp` (`verify.yml` checks this).
+
+**Tools.**
+
+| Read | Change | Destructive (the client should ask first) |
+|---|---|---|
+| `obcell_status`, `list_alerts`, `query_metrics` (PromQL), `list_containers`, `get_logs`, `cell_status`, `list_productions` (everyone's links), `radio_feed` without `on` | `quick_production`, `set_production_live`, `add_person`, `renew_invite`, `radio_feed`, `restart_service`, `take_backup` | `end_production`, `remove_person`, `cell_off_air` |
+
+Not offered, by design:
+- **Putting the cell on air,** or enabling it at boot: that's licensed spectrum, so a human does it.
+- **SIM subscribers.**
+- **`reset`, `restore` and `upgrade`.**
+- **Arbitrary commands.**
+
+Tool arguments are checked: stacks come from a fixed list, and service and log names are plain names, so they can't become options.
+
+**Sudo.** The status, container, log, restart and backup tools run the `obcell` command, which uses sudo. The
+service has no terminal, so the role checks `sudo -n true` as the operator. If sudo needs a password there, those
+five tools are not offered; the rest still work.
+
+**Logging.** Every call is logged with its arguments (`obcell logs mcp`). Crew changes show as user `mcp-agent` in
+`obcell logs crew`.
+
+**The crew JSON API** that the server uses is also available to scripts, behind the operator login like the dashboard:
+`GET /crew/api/state`, and `POST /crew/api/{quick,add,live,end,delete,renew,link}` with a JSON body.
