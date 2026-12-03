@@ -1,0 +1,15 @@
+{{ {
+  "name": obcell_name,
+  "cell": cell_label ~ " (" ~ cell_freq_label ~ " MHz)",
+  "port": mcp_port,
+  "token": mcp_token,
+  "read_only": mcp_read_only | bool,
+  "origins": obcell_portal_origins,
+  "origin": obcell_portal_origins[0],
+  "obcell_cli": obcell_home ~ "/.local/bin/obcell",
+  "stacks": ["openlive", "intercom", "monitoring"] + (["owntracks"] if owntracks_enabled | bool else []),
+  "prometheus": "http://127.0.0.1:9095",
+  "control": "http://127.0.0.1:9103",
+  "radio": "http://127.0.0.1:9104",
+  "crew": (("http://127.0.0.1:" ~ crew_port) if crew_enabled | bool else none)
+} | to_nice_json }}

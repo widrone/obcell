@@ -146,10 +146,43 @@
         - {path: /crew/, status: [404], headers: {Remote-User: operator}}
         - {path: /api/v1/productions, status: [404]}
         - {path: /crew/p/not-a-valid-token-0000000000, status: [404]}
+        - {path: /crew/api/state, status: [404], headers: {Remote-User: operator}}
+        - {path: /mcp, status: [404]}
         - {path: /guest/, status: [200]}
       loop_control:
         label: "{{ item.path }}{{ ' (forged login header)' if item.headers is defined else '' }}"
       when: tunnel_enabled | bool
+
+    - name: MCP server token
+      ansible.builtin.slurp:
+        src: "/etc/{{ mcp_unit }}/config.json"
+      register: mcp_cfg
+      no_log: true
+      when: mcp_enabled | bool
+
+    # Agents get in with the bearer token only; the crew JSON API it uses needs the operator login like the dashboard.
+    - name: MCP server answers, with its token only
+      ansible.builtin.uri:
+        url: "{{ item.url }}"
+        method: "{{ item.method | default('GET') }}"
+        headers: "{{ {'Content-Type': 'application/json'} | combine(item.headers | default({})) }}"
+        body: "{{ (item.body | to_json) if item.body is defined else omit }}"
+        validate_certs: false
+        follow_redirects: none
+        status_code: "{{ item.status }}"
+        return_content: true
+      register: mcp_check
+      no_log: true
+      failed_when: mcp_check.status not in item.status or (item.tools | default(false) and 'obcell_status' not in mcp_check.content)
+      loop:
+        - {url: "http://127.0.0.1:{{ mcp_port }}/health", status: [200]}
+        - {url: "https://{{ obcell_lan_ip }}:5443/mcp", method: POST, body: {jsonrpc: "2.0", id: 1, method: tools/list}, status: [401]}
+        - {url: "https://{{ obcell_lan_ip }}:5443/mcp", method: POST, body: {jsonrpc: "2.0", id: 1, method: tools/list}, status: [200], tools: true,
+           headers: {Authorization: "Bearer {{ (mcp_cfg.content | b64decode | from_json).token }}"}}
+        - {url: "http://127.0.0.1:{{ crew_port }}/api/state", status: [403]}
+      loop_control:
+        label: "{{ item.method | default('GET') }} {{ item.url }}{{ ' (token)' if item.headers is defined else '' }}"
+      when: mcp_enabled | bool and (crew_enabled | bool or 'crew_port' not in item.url)
 
     - name: Subscribers provisioned
       ansible.builtin.command: mongosh --quiet open5gs --eval 'print(db.subscribers.countDocuments())'

@@ -12,6 +12,7 @@ What a finished Obcell gives you:
 | Remote production | Open Live Studio (vision mixer, guests over WHIP), Open Intercom, and radio-into-intercom |
 | Crew onboarding | One form starts a production from a roster. Guests, camera operators (SRT, phone or OBS/Larix) and staff each get a personal page with their feed, talkback and location setup |
 | Crew from any network | Optional Cloudflare Tunnel: personal pages, guest joins, encoders and talkback work without Tailscale and with no open ports |
+| Control by AI agents | A built-in MCP server: Claude Code or any MCP client can check health, read logs and metrics, run productions and crew, and restart services. It can't put the cell on air |
 | A portal | Homepage (production, then radio and cell, then monitoring) with status tiles and on-air buttons, all behind one login (Caddy + Authelia) |
 | Monitoring | Grafana dashboards, Prometheus alerts, ntopng traffic, an OpenWebRX spectrum view |
 | Crew locations | OwnTracks: phones report where they are, from anywhere; set up with one QR scan, live map behind the login |
@@ -97,6 +98,7 @@ obcell status          # cell, core, containers, alerts, Tailscale, host — one
 obcell onair           # start the cell (asks first)    obcell offair   # stop it
 obcell backup          # subscribers, productions, configs and the CA -> ~/obcell-backups
 obcell slides          # re-render the Homepage slides from ~/presentation
+obcell mcp             # how to connect an AI agent (MCP server, over HTTPS or SSH)
 ```
 
 ## Running a production
@@ -127,6 +129,21 @@ LAN/tailnet. `tunnel_mode: quick` needs no account but gets a new name on every 
 `named` uses your own domain. Talkback from outside goes through the talk bridge, and SRT cameras
 can't use a tunnel (use the encoder role). Setup and limits:
 [docs/configuration.md](docs/configuration.md#cloudflare-tunnel-crew-from-any-network).
+
+### AI agents (MCP)
+
+The Obcell has a built-in [MCP](https://modelcontextprotocol.io) server. Run `obcell mcp` on the box to get the
+connection details, then for example:
+
+```bash
+claude mcp add --transport http obcell https://<obcell>/mcp --header "Authorization: Bearer <token>"
+claude mcp add obcell -- ssh <user>@<obcell> obcell mcp serve      # or over SSH, no token
+```
+
+The agent can then answer "is everything healthy?", read logs and metrics, start a production from a list of names
+and hand out the links, add or remove people, restart a service or take a backup. It can take the cell off air but
+never put it on air. Tools, limits and the read-only switch:
+[docs/configuration.md](docs/configuration.md#mcp-server-ai-agents).
 
 ## Secrets, backups, new hardware
 
@@ -212,10 +229,10 @@ upgrade.yml           moves an older Obcell's MongoDB up, one major at a time (d
 inventory/            your Obcells (git-ignored, written by install.sh) + host_vars/example
 group_vars/all/       defaults for every Obcell: main.yml, SDR profiles, web names, secrets
 roles/                one role per part: base, docker, tailscale, open5gs, sdr, ocudu, srsue,
-                      obcell_cli, openlive, intercom, crew, tunnel, owntracks, monitoring,
+                      obcell_cli, openlive, intercom, crew, tunnel, mcp, owntracks, monitoring,
                       cell_control (+ common helpers)
 filter_plugins/       small Jinja helpers (CPU lists, URLs)
-tests/                test matrix, LXD harness, unit tests (filters, crew service)
+tests/                test matrix, LXD harness, unit tests (filters, crew service, MCP server)
 docs/                 configuration, testing, upgrades, Ubuntu releases, tasks
 ```
 

@@ -45,6 +45,12 @@ file holds the rules and working notes for agents.
      token-gated paths; everything else must stay 404. Adding a path to it needs the human's OK, and
      `verify.yml`'s public-site checks must cover it.
    - Pages served there must not link to LAN or tailnet names (`person_sections(..., public=True)`).
+8. **The MCP server (`roles/mcp`) is how agents operate an Obcell, so rule 1 applies to it.**
+   - It must never get a tool that starts the gNB, enables it at boot, or runs arbitrary commands. Tests
+     check that no tool name mentions on air.
+   - A new tool that changes or deletes something needs `destructiveHint` set correctly and arguments checked
+     against fixed lists or plain names.
+   - Using its tools on a real Obcell follows rule 2, the same as using the CLI.
 
 ## Picking up work
 
@@ -63,7 +69,7 @@ file holds the rules and working notes for agents.
 ./bootstrap.sh && . ./activate               # controller venv (ansible-core picked by Python version)
 ansible-lint                                  # must pass (production profile)
 ansible-playbook --syntax-check site.yml verify.yml restore.yml reset.yml upgrade.yml
-python3 -m unittest discover -s tests/unit    # filter plugins + crew service (stdlib only)
+python3 -m unittest discover -s tests/unit    # filter plugins, crew service, MCP server (stdlib only)
 shellcheck -S warning -x bootstrap.sh install.sh tests/matrix.sh tests/lxd/*.sh
 
 tests/lxd/setup-host.sh                       # once per test machine (the dev box, or any LXD host)
@@ -112,6 +118,10 @@ ansible-playbook site.yml --limit obcell -e openlive_rebuild=true   # force an i
 - **The crew service** (`roles/crew/files/crew.py`) is one stdlib-only Python file that must also run
   on 22.04's Python 3.10: no same-quote nested f-strings, no new dependencies. It talks to the Open Live
   and Intercom APIs on 127.0.0.1; HTML is escaped with `E_()`, inline confirm dialogs with `js_confirm()`.
+- **The MCP server** (`roles/mcp/files/obcell_mcp.py`) is stdlib-only like the crew service. Its tools call the
+  `obcell` CLI, crew's JSON API (`/api/state`, `/api/<action>`), cell control and Prometheus, never Docker or
+  systemd directly. A dashboard feature that agents should have goes into crew's `run_action` first, and then
+  gets a tool.
 - **The bridges** (`roles/intercom/files/radio-bridge`, `talk-bridge`) use aiortc. Their crypto
   dependencies are pinned in `requirements.txt`: keep both in step.
 - **Homepage** (`roles/monitoring/templates/homepage/`): group order comes from `layout` in
@@ -153,6 +163,9 @@ ansible-playbook site.yml --limit obcell -e openlive_rebuild=true   # force an i
   service reads the current name from cloudflared's `/quicktunnel` metrics endpoint.
 - **Strom's guest DTLS fails with the aiortc test client**, on the LAN as well. That's test-client
   interop, not the tunnel: test encoders with real OBS or Larix.
+- **HTTP/1.1 services behind Caddy must read the request body before answering,** even a 401. Caddy reuses
+  its upstream connections, and an unread body is parsed as the next request ("Bad request syntax"). The
+  stdlib services that use HTTP/1.0 close each connection, so they're safe.
 - **Systemd units new in a run** don't exist in check mode: guard "service running" tasks with
   `when: not (ansible_check_mode and <unit task> is changed)`.
 - **`ansible_connection: local`** changes the machine it runs on. The "Right machine?"

@@ -3,6 +3,8 @@
 Runs on 127.0.0.1 (port from config.json) behind Caddy:
   /crew/            admin dashboard, behind the Authelia login (Caddy passes Remote-User)
   /crew/p/<token>   a person's own page, no login: the random token in the link is the key
+  /crew/api/...     the same as JSON, for the Obcell MCP server and scripts (Remote-User required, JSON bodies only):
+                    GET api/state; POST api/quick, api/add, api/live, api/end, api/delete, api/renew, api/link
 
 Adding a person creates what their role needs, in the other Obcell services:
   guest            an Open Live WHIP source on a guest slot (with a return feed) + a guest invite link
@@ -982,6 +984,87 @@ def talk_stop(token, sid):
     return 200, {"ok": True}
 
 
+def person_json(p, host):
+    ph = public_host()
+    out = {"id": p["id"], "name": p["name"], "role": p["role"], "position": p["position"] or "", "tracker_id": p["tid"],
+           "feed": {"srt": "SRT", "whip": "browser/phone (WHIP)", "whipenc": "WHIP encoder (OBS, Larix)"}.get(p["ingest"], ""),
+           "mixer_input": p["mixer_input"], "page": f"https://{host}/crew/p/{p['token']}",
+           "public_page": f"https://{ph}/crew/p/{p['token']}" if ph else None}
+    if p["invite_id"]:
+        out["invite_expires"] = p["invite_expires"]
+        if p["ingest"] == "whipenc":
+            out["whip_urls"] = [u for _, u in encoder_urls(p)]
+            out["whip_bearer_token"] = p["invite_token"]
+        else:
+            out["guest_url"] = guest_url(host if host in C["openlive_names"] else C["openlive_host"], p)
+    if p["srt_port"]:
+        out["srt_urls"] = [u for _, u in srt_urls(p)]
+    return out
+
+
+def state(host):
+    """Everything the dashboard shows, as JSON (GET /api/state)."""
+    prods = ol_productions()
+    with db() as con:
+        people = con.execute("SELECT * FROM people ORDER BY production_id, role DESC, name").fetchall()
+        links = {r[0]: (r[1], r[2]) for r in con.execute("SELECT production_id, intercom_id, owned FROM links")}
+    icps = {str(i.get("productionId")): i.get("name") for i in ic_productions()}
+    out = {"openlive_reachable": prods is not None, "tunnel": public_host() if TUNNEL else None,
+           "tunnel_mode": TUNNEL["mode"] if TUNNEL else None, "intercom_productions": icps, "productions": []}
+    known = set()
+    for prod in prods or []:
+        pid = prod["_id"]
+        known.add(pid)
+        ic_id, owned = links.get(pid, (None, 0))
+        out["productions"].append({
+            "id": pid, "name": prod.get("name"), "status": prod.get("status"),
+            "intercom": {"id": str(ic_id), "name": icps.get(str(ic_id)), "made_here": bool(owned)} if ic_id else None,
+            "people": [person_json(p, host) for p in people if p["production_id"] == pid]})
+    if prods is not None:
+        out["people_without_production"] = [person_json(p, host) for p in people if p["production_id"] not in known]
+    return out
+
+
+def run_action(action, form, host):
+    """One dashboard action (form fields as strings). Returns a dict for the JSON API; raises ApiError."""
+    if action == "add":
+        token = add_person(form.get("name", ""), form.get("role", ""), form.get("ingest", "srt"), form.get("production", ""),
+                           form.get("tid", ""), form.get("position", ""))
+        with db() as con:
+            p = con.execute("SELECT * FROM people WHERE token=?", (token,)).fetchone()
+        return {"person": person_json(p, host)}
+    if action == "quick":
+        pid, notes = quick_production(form.get("name", ""), form.get("lines", "") if IC else "", form.get("roster", ""),
+                                      form.get("golive") == "1", host)
+        return {"production": pid, "notes": notes}
+    if action == "live":
+        set_live(form.get("production", ""), form.get("on") == "1", host)
+        return {}
+    if action == "end":
+        errs = end_production(form.get("production", ""))
+        if errs:
+            raise ApiError("; ".join(errs))
+        return {}
+    if action == "delete":
+        errs = delete_person(int(form.get("id", "0")))
+        if errs:
+            raise ApiError("; ".join(errs))
+        return {}
+    if action == "renew":
+        renew_invite(int(form.get("id", "0")))
+        return {}
+    if action == "link":
+        with db() as con:
+            con.execute("INSERT INTO links (production_id, intercom_id) VALUES (?, ?) ON CONFLICT(production_id) "
+                        "DO UPDATE SET intercom_id=excluded.intercom_id", (form.get("production", ""), form.get("intercom") or None))
+        return {}
+    raise UnknownAction(action)
+
+
+class UnknownAction(Exception):
+    pass
+
+
 TALK_PATH = re.compile(r"/p/([A-Za-z0-9_-]{20,64})/talk(?:/(config|[0-9a-f]{16}))?/?")
 
 
@@ -1051,6 +1134,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(code, body)
         if not self.user():   # everything else is the dashboard: only via Caddy + Authelia
             return self.send(403, page("Login required", '<div class="panel">Login required.</div>'))
+        if path == "/api/state":
+            return self.send_json(200, state(host_of(self)))
         if path in ("/", ""):
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             return self.send(200, admin_page(self, qs.get("error", [""])[0], qs.get("notes", [""])[0]))
@@ -1066,6 +1151,8 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if not self.user():
             return self.send(403, "login required", "text/plain")
+        if urllib.parse.urlsplit(self.path).path.startswith("/api/"):
+            return self.api_post()
         if self.headers.get("Origin") not in C["origins"]:   # cross-site request protection
             return self.send(403, "bad origin", "text/plain")
         length = min(int(self.headers.get("Content-Length") or 0), 16384)
@@ -1073,28 +1160,11 @@ class Handler(BaseHTTPRequestHandler):
         action = urllib.parse.urlsplit(self.path).path.strip("/")
         back, error, notes = "./", "", []
         try:
-            if action == "add":
-                add_person(form.get("name", ""), form.get("role", ""), form.get("ingest", "srt"), form.get("production", ""),
-                           form.get("tid", ""), form.get("position", ""))
-            elif action == "quick":
-                _, notes = quick_production(form.get("name", ""), form.get("lines", "") if IC else "", form.get("roster", ""),
-                                            form.get("golive") == "1", host_of(self))
-            elif action == "live":
-                set_live(form.get("production", ""), form.get("on") == "1", host_of(self))
-            elif action == "end":
-                error = "; ".join(end_production(form.get("production", "")))
-            elif action == "delete":
-                errs = delete_person(int(form.get("id", "0")))
-                error = "; ".join(errs)
-            elif action == "renew":
-                renew_invite(int(form.get("id", "0")))
+            if action == "renew":
                 back = f"person/{int(form.get('id', '0'))}"
-            elif action == "link":
-                with db() as con:
-                    con.execute("INSERT INTO links (production_id, intercom_id) VALUES (?, ?) ON CONFLICT(production_id) "
-                                "DO UPDATE SET intercom_id=excluded.intercom_id", (form.get("production", ""), form.get("intercom") or None))
-            else:
-                return self.send(404, "not found", "text/plain")
+            notes = run_action(action, form, host_of(self)).get("notes", [])
+        except UnknownAction:
+            return self.send(404, "not found", "text/plain")
         except (ApiError, ValueError) as e:
             error = str(e)
         print(f"{time.strftime('%F %T')} {self.user()} {action} {form.get('name') or form.get('id') or form.get('production', '')}"
@@ -1102,6 +1172,32 @@ class Handler(BaseHTTPRequestHandler):
         q = {k: v for k, v in (("error", error), ("notes", "\n".join(notes)[:1500])) if v}
         loc = back + (("&" if "?" in back else "?") + urllib.parse.urlencode(q) if q else "")
         self.send(303, "", "text/plain", {"Location": loc})
+
+    def api_post(self):
+        """JSON API: a browser can't send a cross-site JSON POST without a CORS preflight (never answered here), and
+        any Origin it does send must be ours."""
+        if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
+            return self.send_json(415, {"error": "Content-Type must be application/json"})
+        if self.headers.get("Origin") not in (None, *C["origins"]):
+            return self.send_json(403, {"error": "bad origin"})
+        action = urllib.parse.urlsplit(self.path).path[len("/api/"):].strip("/")
+        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            body = json.loads(self.rfile.read(length).decode()) if 0 < length <= 16384 else {}
+            if not isinstance(body, dict):
+                raise ValueError
+        except ValueError:
+            return self.send_json(400, {"error": "body must be a JSON object (at most 16 KiB)"})
+        form = {k: ("1" if v is True else "0" if v is False else "" if v is None else str(v)) for k, v in body.items()}
+        try:
+            out, code = run_action(action, form, host_of(self)), 200
+        except UnknownAction:
+            return self.send_json(404, {"error": f"unknown action {action}"})
+        except (ApiError, ValueError) as e:
+            out, code = {"error": str(e)}, 400
+        print(f"{time.strftime('%F %T')} {self.user()} api/{action} {form.get('name') or form.get('id') or form.get('production', '')}"
+              f"{' ERROR ' + out['error'] if 'error' in out else ''}", flush=True)
+        return self.send_json(code, {"ok": code == 200, **out})
 
     def log_message(self, *args):
         pass
