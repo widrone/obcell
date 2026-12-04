@@ -1,6 +1,8 @@
 """Subscribe to a Strom WHEP output (program: /whep/pgm-<id>, multiview: /whep/mv-<id>) and print decoded video
 frames every 4 s. Arg: WHEP URL. Pass: framesDecoded grows, 1280x720."""
-import os, sys, time, json
+import json
+import os
+import sys
 from playwright.sync_api import sync_playwright
 url = sys.argv[1]
 JS = """async (url) => {
