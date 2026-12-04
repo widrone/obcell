@@ -98,6 +98,8 @@ services:
       CORS_ORIGIN: {{ obcell_names | obcell_urls(7443) | join(',') }}
       # Caddy + Authelia enforce the operator login; guest routes use their own invite tokens.
       TRUST_EXTERNAL_AUTH: "true"
+      # Idle watchdog: end a production only after this long with nobody in Studio (crew shows run without it).
+      IDLE_TIMEOUT_SEC: "{{ openlive_idle_timeout_sec }}"
       LOG_LEVEL: info
 
   studio:
