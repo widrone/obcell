@@ -1,0 +1,163 @@
+/* Managed by obcell (roles/monitoring/templates/homepage/custom.css.j2).
+   The portal in the crew pages' look: the same near-black palette, accent blue, cards and type. */
+
+/* Homepage colours everything from the theme's scale: remap "slate" to the crew palette */
+html.theme-slate.scheme-dark {
+  --color-50: 248 250 252;
+  --color-100: 230 233 237;
+  --color-200: 214 219 225;
+  --color-300: 170 179 190;
+  --color-400: 141 151 163;
+  --color-500: 110 119 131;
+  --color-600: 72 81 93;
+  --color-700: 52 60 71;
+  --color-800: 13 16 20;
+  --color-900: 8 10 13;
+  --color-logo-start: 126 190 238;
+  --color-logo-stop: 74 144 208;
+}
+body {
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+#page_wrapper {
+  background: radial-gradient(1100px 480px at 0% -8%, rgba(90, 169, 230, .10), transparent 70%);
+}
+#inner_wrapper {
+  max-width: 1360px;
+  margin: 0 auto;
+}
+
+/* Header: the Obcell mark, then the host figures and the clock */
+#information-widgets {
+  align-items: center;
+  padding-bottom: 18px;
+  border-bottom: 1px solid #252c35;
+}
+#information-widgets::before {
+  content: "Obcell";
+  display: flex;
+  align-items: center;
+  height: 40px;
+  padding-left: 30px;
+  margin-right: 32px;
+  font-size: 1.2rem;
+  font-weight: 700;
+  letter-spacing: -.01em;
+  color: #e6e9ed;
+  background: radial-gradient(circle at 10px 50%, #5aa9e6 0 5px, transparent 5.5px 7px, #5aa9e6 7.5px 9.5px, transparent 10px);
+}
+#widgets-wrap {
+  flex: 1;
+  width: auto !important;
+}
+
+/* Group titles: small caps labels, like the sections on the crew dashboard */
+.service-group-name,
+.bookmark-group-name {
+  font-size: .74rem !important;
+  font-weight: 700 !important;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  color: #8d97a3 !important;
+  align-items: center;
+  gap: 8px;
+  margin: 18px 0 12px;
+}
+
+/* Service cards */
+.service-card {
+  background: #151a20 !important;
+  border: 1px solid #252c35;
+  border-radius: 12px !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .35) !important;
+  padding: 6px !important;
+  margin-bottom: 12px !important;
+  transition: border-color .15s, background-color .15s, transform .15s;
+}
+.service-card:hover {
+  border-color: #3a4450;
+  background: #181e25 !important;
+  transform: translateY(-1px);
+}
+.service-icon {
+  width: 44px !important;
+  height: 44px;
+  margin: 8px 4px 8px 8px;
+  border-radius: 10px;
+  background: rgba(90, 169, 230, .12);
+  flex: none;
+}
+.service-icon > div,
+.service-icon img {
+  width: 22px !important;
+  height: 22px !important;
+}
+.service-name {
+  font-size: .95rem !important;
+  font-weight: 600 !important;
+  line-height: 1.3;
+  color: #e6e9ed;
+  padding-top: 10px !important;
+  padding-bottom: 10px !important;
+}
+.service-description {
+  font-size: .78rem !important;
+  font-weight: 400 !important;
+  line-height: 1.45;
+  color: #8d97a3 !important;
+  margin-top: 3px;
+}
+
+/* Figures under a card */
+.service-block {
+  background: #1b2129 !important;
+  border: 1px solid #252c35;
+  border-radius: 8px !important;
+  padding: 8px 4px !important;
+}
+.service-block-value {
+  font-size: 1.05rem !important;
+  font-weight: 600 !important;
+  font-variant-numeric: tabular-nums;
+  color: #e6e9ed;
+}
+.service-block-label {
+  font-size: .6rem !important;
+  font-weight: 600 !important;
+  letter-spacing: .07em;
+  color: #8d97a3;
+  margin-top: 2px;
+}
+
+/* Bookmarks (slides, docs) */
+.bookmark a {
+  background: #151a20 !important;
+  border: 1px solid #252c35;
+  border-radius: 10px !important;
+  box-shadow: none !important;
+  overflow: hidden;
+}
+.bookmark a:hover {
+  border-color: #3a4450;
+  background: #181e25 !important;
+}
+.bookmark-icon {
+  background: rgba(90, 169, 230, .12) !important;
+  color: #7ebeee !important;
+  font-weight: 700;
+}
+.bookmark-name {
+  font-weight: 600;
+}
+.bookmark-description {
+  color: #8d97a3;
+}
+
+/* Phones: the mark on its own row above the host figures */
+@media (max-width: 640px) {
+  #information-widgets::before {
+    width: 100%;
+    margin: 0 0 12px;
+  }
+}

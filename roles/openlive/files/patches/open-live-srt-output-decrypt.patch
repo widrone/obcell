@@ -1,0 +1,19 @@
+diff --git a/src/lib/flow-generator.ts b/src/lib/flow-generator.ts
+index 1a55cf6..c1e3a7e 100644
+--- a/src/lib/flow-generator.ts
++++ b/src/lib/flow-generator.ts
+@@ -1216,7 +1216,13 @@ export async function activateStromFlow(
+   let recorderOutputDir: string | undefined;
+   let outputBlockIndex = 0;
+   if (outputDocs && outputDocs.length > 0) {
+-    for (const outputDoc of outputDocs) {
++    for (const storedOutputDoc of outputDocs) {
++      // Local patch (Obcell), backported from upstream v0.9.0 (#629): SRT output URLs are stored with the
++      // passphrase encrypted (encv1:…, issue #260), like source addresses. Decrypt a copy so Strom receives a
++      // usable srt_uri; without it Strom refuses the flow and the whole production fails to go live.
++      const outputDoc: OutputDoc = storedOutputDoc.url && (storedOutputDoc.outputType === 'mpegtssrt' || storedOutputDoc.outputType === 'efpsrt')
++        ? { ...storedOutputDoc, url: decryptAddressPassphrase(storedOutputDoc.url) }
++        : storedOutputDoc;
+       // Sanitize the output doc ID for use in block/endpoint IDs: strip non-alphanumeric chars,
+       // take the last 8 chars. This matters for '__whep__' (virtual) which contains underscores
+       // that Strom may reject in endpoint_id.

@@ -1,4 +1,4 @@
-# Homepage portal for the {{ obcell_name }} Obcell (~/monitoring/homepage).
+# Homepage portal for the {{ obcell_name }} Obcell (~/monitoring/homepage). Its look is in custom.css.
 title: {{ obcell_name }} · Obcell (private 5G + remote production)
 description: Remote production, a private 4G/5G cell and monitoring
 theme: dark
@@ -7,14 +7,26 @@ headerStyle: clean
 statusStyle: dot
 hideVersion: true
 disableUpdateCheck: true
+useEqualHeights: true
+# Slides and links as one compact row of icons (names on hover)
+bookmarksStyle: icons
 target: _blank
+# Start typing anywhere on the page to find a service by name or description
+quicklaunch:
+  searchDescriptions: true
+  hideInternetSearch: true
+  showSearchSuggestions: false
+  hideVisitURL: true
 layout:
   Production:
+    icon: mdi-video-wireless-outline
     style: row
     columns: 4
   Radio and cell:
+    icon: mdi-radio-tower
     style: row
-    columns: 4
+    columns: 5
   Monitoring:
+    icon: mdi-chart-box-outline
     style: row
-    columns: 4
+    columns: 2

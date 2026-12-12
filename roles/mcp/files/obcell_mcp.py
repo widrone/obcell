@@ -223,6 +223,13 @@ def t_renew(a):
     return "invite renewed for 7 days (an encoder's bearer token changed: see list_productions)"
 
 
+def t_sender(a):
+    crew("POST", "/api/sender_on", {"id": int(a.get("sender_id", 0)), "on": bool(a.get("on"))}, timeout=60)
+    state = crew("GET", "/api/state")
+    return next(({"production": p["name"], **x} for p in state["productions"] for x in p.get("senders", [])
+                 if x["id"] == a.get("sender_id")), None)
+
+
 S = {"type": "string"}
 PROD = {"type": "string", "description": "Production id (the 'id' from list_productions)"}
 PERSON = {"type": "integer", "description": "Person id (from list_productions)"}
@@ -250,7 +257,9 @@ TOOLS = {
     "list_productions": (t_productions, True, False,
                          "Open Live productions with status (active = live), their Intercom production and everyone on them: "
                          "role, feed, personal page links (LAN/tailnet and public via the Cloudflare Tunnel), guest links, "
-                         "SRT URLs, WHIP URLs and bearer tokens for encoders. These links are what you send to people.", {}, []),
+                         "SRT URLs, WHIP URLs and bearer tokens for encoders. These links are what you send to people. "
+                         "Per person a check-in (page opened, feed arriving, on Intercom, on the map); per production the "
+                         "program feed (SRT pull URLs) and its senders (YouTube, RTMP, SRT push) with their state.", {}, []),
     "quick_production": (t_quick, False, False,
                          "Start a production in one step: creates the Open Live production and an Intercom production with "
                          "lines, adds the people, and goes live. Returns the production with everyone's links.",
@@ -281,6 +290,12 @@ TOOLS = {
                       {"person_id": PERSON}, ["person_id"]),
     "renew_invite": (t_renew, False, False, "Renew a guest's or WHIP camera's invite for 7 days.", {"person_id": PERSON},
                      ["person_id"]),
+    "set_sender": (t_sender, False, False,
+                   "Start or stop one of a production's senders (from list_productions): a sender pushes the program out "
+                   "to YouTube, an RTMP server or an SRT receiver, so starting one publishes the show there. Senders and "
+                   "their stream keys are added on the Crew dashboard; this only switches them.",
+                   {"sender_id": {"type": "integer", "description": "Sender id (from list_productions)"}, "on": {"type": "boolean"}},
+                   ["sender_id", "on"]),
     "radio_feed": (t_radio, False, False,
                    "Radio into Intercom: whatever OpenWebRX is tuned to goes into every Intercom line called Radio. "
                    "Without 'on' it only reports the state.", {"on": {"type": "boolean"}}, []),

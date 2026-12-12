@@ -63,6 +63,8 @@ class Protocol(unittest.TestCase):
                ("set_production_live", {"production": "p1", "live": "false"}),   # a string must not mean "go live"
                ("add_person", {"production": "p", "name": "A", "role": "boss"}),
                ("remove_person", {"person_id": True}),
+               ("set_sender", {"sender_id": 1}),                     # missing "on" must not mean "stop"
+               ("set_sender", {"sender_id": "1", "on": True}),
                ("quick_production", {"name": "x", "people": [1, 2]}),
                ("cell_status", {"extra": 1}),
                ("cell_status", [1])]

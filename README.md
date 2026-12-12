@@ -11,6 +11,7 @@ What a finished Obcell gives you:
 | A private 4G/5G cell | Open5GS core and an OCUDU gNB driving the SDR (band n40 on the reference Obcell) |
 | Remote production | Open Live Studio (vision mixer, guests over WHIP), Open Intercom, and radio-into-intercom |
 | Crew onboarding | One form starts a production from a roster. Guests, camera operators (SRT, phone or OBS/Larix) and staff each get a personal page with their feed, talkback and location setup |
+| Signal out | Every production's program as an SRT feed to pull, and senders to YouTube, RTMP(S) or SRT that start and stop while live; one that fails never stops the show |
 | Crew from any network | Optional Cloudflare Tunnel: personal pages, guest joins, encoders and talkback work without Tailscale and with no open ports |
 | Control by AI agents | A built-in MCP server: Claude Code or any MCP client can check health, read logs and metrics, run productions and crew, and restart services. It can't put the cell on air |
 | A portal | Homepage (production, then radio and cell, then monitoring) with status tiles and on-air buttons, all behind one login (Caddy + Authelia) |
@@ -117,7 +118,10 @@ Anne Berg, Director
 `camera` sends SRT from a camera or encoder, `camera phone` sends WHIP from the phone's browser,
 `encoder` sends WHIP from OBS 30+ or Larix, and any other word makes a staff member with that
 position. Then press **Create production**. That creates the Open Live and Intercom productions, the guest
-invites and one personal page per person, and goes live. Send each person their link (or QR code). **End**
+invites and one personal page per person, and goes live. Send the links with **Copy all links** (for a group
+chat) or the **QR sheet**, and watch the **Check-in** column fill in: page opened, feed arriving, on Intercom, on
+the map (`obcell crew` shows the same in a shell). **Signal out** gets the program out of the box: pull it over SRT
+on the LAN or tailnet, or start senders to YouTube, an RTMP(S) server or an SRT receiver, also while live. **End**
 takes it all down again. The Studio panels still work for everything the form doesn't do.
 
 ### Crew from any network (optional)
@@ -232,7 +236,7 @@ roles/                one role per part: base, docker, tailscale, open5gs, sdr, 
                       obcell_cli, openlive, intercom, crew, tunnel, mcp, owntracks, monitoring,
                       cell_control (+ common helpers)
 filter_plugins/       small Jinja helpers (CPU lists, URLs)
-tests/                test matrix, LXD harness, unit tests (filters, crew service, MCP server)
+tests/                test matrix, LXD harness, unit tests (filters, crew service, senders, MCP server), browser tests
 docs/                 configuration, testing, upgrades, Ubuntu releases, tasks
 ```
 

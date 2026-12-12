@@ -72,7 +72,8 @@ profiles are seeded on a fresh install.
 ## Pinned versions
 
 - **Container images:** by digest in the compose templates.
-- **Sources:** OCUDU `077b0808ab`, Open Live and Studio `v0.8.0` (+ local patches),
+- **Sources:** OCUDU `077b0808ab`, Open Live and Studio `v0.8.0` (+ local patches; one backports upstream's v0.9.0 fix
+  that decrypts an SRT output's passphrase before handing it to Strom),
   intercom-manager `5faf97e`, intercom-frontend `1009edc` (+ a local patch: a first visit to a line link no
   longer joins the line twice), srsRAN_4G `release_23_11`, the
   Open5GS WebUI `v2.8.0` with three later upstream fixes (`open5gs_webui_patches`: account
@@ -96,7 +97,7 @@ changed sources trigger a rebuild. The exception is MongoDB: a box keeps its ser
 | `base docker tailscale open5gs sdr ocudu srsue Obcell openlive intercom owntracks monitoring control crew tunnel` | that role |
 | `core`, `ran`, `web` | groups of roles |
 | `frontdoor` | only the Caddy sites, Homepage links, runbook table and WebUI listen address |
-| `homepage` | only the Homepage link-rewrite script |
+| `homepage` | only the Homepage link-rewrite script and its look (`custom.css`) |
 
 Read-only fact tasks that templates need are tagged `always`, so any tag-limited run works.
 
@@ -111,7 +112,7 @@ Read-only fact tasks that templates need are tagged `always`, so any tag-limited
 
 The [OwnTracks](https://owntracks.org) app on each phone reports its position to the
 [Recorder](https://github.com/owntracks/recorder) in `~/owntracks`. The map, the table and
-the API are at `https://<name>:2443/` behind the operator login (Homepage tile *OwnTracks*).
+the API are at `https://<name>:2443/` behind the operator login (Homepage tile *Crew map*).
 
 **HTTP, not MQTT.** The app's HTTP mode posts each position over HTTPS. That goes through
 Caddy like every other service, and through Tailscale Funnel when it has to be public, with
@@ -120,8 +121,8 @@ only hears about the other phones when it posts itself.
 
 **Adding a phone: one scan, no account.**
 - **The setup page** is `https://<name>:2443/join/`, or `http://<LAN IP>/join/` on the LAN and
-  the cell (plain HTTP, so there's no certificate warning). It needs no login; the Homepage
-  tile *Add a phone to OwnTracks* links to it, so put it on a screen.
+  the cell (plain HTTP, so there's no certificate warning). It needs no login, so put it on a screen
+  (`obcell owntracks` prints its QR code too). Crew members added on the Crew page get their own setup code instead.
 - **What the QR code holds:** an `owntracks:///config?inline=` link with only HTTP mode and the
   post URL, so one code fits every phone. People then set their own username, device ID and
   tracker ID in the app; until they do, the phone shows up as `owntracks/phone`.
@@ -195,6 +196,19 @@ stops (Stop, End, or an Open Live restart); **Go live** and opening a personal p
 Their personal page link stays the same, but an encoder's Bearer token changes. The data lives in
 `/var/lib/obcell-crew/crew.db` (mode 600; it holds SRT passphrases and invite tokens).
 
+**Check-in.** Each person's row shows what they have done: opened their page, their feed arriving (browser and phone
+cameras, guests; SRT and encoder feeds show in Studio), on an Intercom line (web app or talkback), and on the OwnTracks
+map (a position in the last 30 minutes). The production shows *n/m checked in*. `obcell crew` prints the same board.
+**Copy all links** puts one line per person on the clipboard; **QR sheet** shows every personal link as a QR code.
+
+**Signal out.** Every production goes live with a program feed: an Open Live SRT listener output on its own port from
+`crew_srt_ports`, with its own passphrase, that LAN and tailnet receivers can pull (several at once). **Senders** push
+copies of it to YouTube (stream key), an RTMP(S) server or an SRT receiver. They are ffmpeg processes (remux only) in
+the `senders` container (127.0.0.1:`senders_port`), which crew tells what should run: switched-on senders of live
+productions. They start and stop while the production is live, and each retries by itself. They are deliberately
+not Strom outputs: when an RTMP platform drops the connection, Strom stops the whole pipeline. Stream keys are stored
+in `crew.db` and never shown again.
+
 The dashboard creates and deletes Intercom productions with the manager's API key (`smb_apikey`), which is
 in its config file (`/etc/obcell-crew/config.json`, mode 640).
 
@@ -205,7 +219,8 @@ Pages, invites and SRT ports work on the LAN and the tailnet. Phones need the Ob
 |---|---|---|
 | `crew_enabled` | `true` | needs `openlive_enabled` |
 | `crew_port` | `9105` | 127.0.0.1 only |
-| `crew_srt_ports` | `[9010, 9049]` | one per SRT camera operator |
+| `crew_srt_ports` | `[9010, 9049]` | one per SRT camera operator, and one per production for its program feed |
+| `senders_port` | `9108` | the senders container's API, 127.0.0.1 only |
 | `crew_max_mixer_inputs` | `16` | `video_in_0` … `video_in_15` |
 
 ## Cloudflare Tunnel (crew from any network)
@@ -300,4 +315,5 @@ five tools are not offered; the rest still work.
 `obcell logs crew`.
 
 **The crew JSON API** that the server uses is also available to scripts, behind the operator login like the dashboard:
-`GET /crew/api/state`, and `POST /crew/api/{quick,add,live,end,delete,renew,link}` with a JSON body.
+`GET /crew/api/state` (`api/summary` has just the counts the Homepage *Crew* tile shows), and
+`POST /crew/api/{quick,add,live,end,delete,renew,link,sender_add,sender_on,sender_delete}` with a JSON body.

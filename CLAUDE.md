@@ -126,7 +126,7 @@ ansible-playbook site.yml --limit obcell -e openlive_rebuild=true   # force an i
   dependencies are pinned in `requirements.txt`: keep both in step.
 - **Homepage** (`roles/monitoring/templates/homepage/`): group order comes from `layout` in
   `settings.yaml.j2`; group names must match it exactly. Homepage reads its settings only at start
-  (the role restarts it).
+  (the role restarts it). Its look is `custom.css.j2`: the crew pages' palette mapped onto Homepage's theme scale.
 - **Slides:** the source is `roles/monitoring/files/presentation/NN-*.html`, and the rendered PNGs
   are committed next to them. After editing, render (`obcell slides` on a box does it with the
   Playwright image) and commit the PNGs; check that nothing overflows the 1920×1080 frame.
@@ -168,6 +168,14 @@ ansible-playbook site.yml --limit obcell -e openlive_rebuild=true   # force an i
   (`channel="chrome"`); `docs/testplan-crew.md` has the tooling.
 - **Open Live ends productions nobody has open in Studio** after `IDLE_TIMEOUT_SEC` (upstream 300 s).
   Crew shows run without Studio; the Obcell sets `openlive_idle_timeout_sec` (12 h).
+- **Strom's RTMP output stops the whole pipeline when the platform drops the connection** (program, multiview, every
+  other output; Open Live still says *active*). Send to YouTube and RTMP servers with crew's senders (ffmpeg in the
+  `senders` container, pulling the program feed), never with an Open Live RTMP output.
+- **Open Live outputs join the flow only when the production is activated.** One assigned while it's live does nothing
+  until the next Go live; crew assigns the program feed in `set_live` before activating. In v0.8.0 an SRT output's
+  passphrase reached Strom still encrypted and the whole activation failed; `open-live-srt-output-decrypt.patch` fixes it.
+- **Open Live guest session states:** `joined` means the feed is arriving; `previewing` and `on-air` mean the switcher
+  has it on preview or program. Only `left` means gone.
 - **HTTP/1.1 services behind Caddy must read the request body before answering,** even a 401. Caddy reuses
   its upstream connections, and an unread body is parsed as the next request ("Bad request syntax"). The
   stdlib services that use HTTP/1.0 close each connection, so they're safe.
