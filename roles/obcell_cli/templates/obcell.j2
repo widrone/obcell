@@ -197,6 +197,35 @@ cmd_logs() {
   esac
 }
 
+[% if crew_enabled %]
+# ---------------------------------------------------------------- crew (read-only; the dashboard is /crew/)
+cmd_crew() {
+  case "${1:-}" in ""|status|links) ;; *) die "obcell crew [links]" ;; esac
+  curl -s -m 20 -H "Remote-User: $(id -un)" http://127.0.0.1:[= crew_port =]/api/state | MODE="${1:-status}" python3 -c 'import json, os, sys
+d = json.load(sys.stdin)
+if not d["openlive_reachable"]: print("Open Live is not reachable (obcell ps openlive)")
+if d.get("tunnel"): print("public links via", d["tunnel"])
+for p in d["productions"]:
+    ppl = p["people"]
+    if os.environ["MODE"] == "links":
+        print("==", p["name"])
+        for x in ppl: print(" ", x["name"], "(" + (x["position"] or x["role"]) + "):", x["public_page"] or x["page"])
+        continue
+    done = sum(1 for x in ppl if all(c["ok"] for c in x["checkin"].values()))
+    ic = p["intercom"]["name"] if p["intercom"] else "none"
+    print("\n" + p["name"], "|", p["status"], "| Intercom", ic, "|", str(done) + "/" + str(len(ppl)), "checked in")
+    for x in ppl:
+        marks = "  ".join(k + (" ok" if c["ok"] else " --") for k, c in x["checkin"].items())
+        print("  %-22s %-14s %s" % (x["name"][:22], (x["position"] or x["role"])[:14], marks))
+    f = p.get("program_feed")
+    if f: print("  program feed:", "on air" if f["on_air"] else "not running", "|", f["srt_urls"][0])
+    for s in p.get("senders", []):
+        st = s.get("state", "on" if s["on"] else "off") + (" %s kb/s" % s["kbps"] if s.get("kbps") else "")
+        print("  sender %-16s %-40s %s %s" % (s["name"][:16], s["target"][:40], st, s.get("error") or ""))
+if not d["productions"]: print("no productions: start one on the Crew dashboard (/crew/)")' || die "crew service not answering: obcell logs crew"
+}
+
+[% endif %]
 # ---------------------------------------------------------------- reload (validated)
 cmd_reload() {
   case "${1:-}" in
@@ -344,6 +373,9 @@ $(bold obcell) - operate the [= obcell_name =] Obcell (private 5G + remote produ
 
   obcell reload <what>             validated reload: caddy | authelia | prometheus | blackbox | homepage | grafana | control
   obcell backup                    configs + Open5GS subscribers + Open Live productions[% if owntracks_enabled %] + OwnTracks history[% endif %] + CA → ~/obcell-backups
+[% if crew_enabled %]
+  obcell crew [links]              check-in board: who opened their page, feeds, Intercom, map; senders; 'links' lists every page link
+[% endif %]
 [% if owntracks_enabled %]
   obcell owntracks                 QR code that sets up a phone's OwnTracks app (also on https://<name>:[= owntracks_https_port =]/join/)
 [% endif %]
@@ -376,6 +408,9 @@ case "$cmd" in
 [% endif %]
 [% if owntracks_enabled %]
   owntracks|join) cmd_owntracks ;;
+[% endif %]
+[% if crew_enabled %]
+  crew) cmd_crew "$@" ;;
 [% endif %]
   help|-h|--help) cmd_help ;;
   *) cmd_help; exit 1 ;;

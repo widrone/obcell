@@ -155,7 +155,9 @@ owntracks_recorder_port: 8083                   # the Recorder itself, 127.0.0.1
 crew_enabled: true                              # needs openlive_enabled
 crew_unit: obcell-crew
 crew_port: 9105                                 # 127.0.0.1 only; Caddy is the front door
-crew_srt_ports: [9010, 9049]                    # one SRT listener (UDP) per camera operator, open while the production is live
+crew_srt_ports: [9010, 9049]                    # SRT listeners (UDP), open while the production is live: one per camera
+                                                # operator, and one per production for its program feed (pull it, or senders)
+senders_port: 9108                              # 127.0.0.1 only; the senders container (roles/openlive), driven by crew
 crew_max_mixer_inputs: 16
 # Talk bridge (roles/intercom, container talk-bridge): crew talk on Intercom lines from their crew page on any
 # network. The SFU can't be reached from outside, so the bridge does WebRTC with the browser and joins the line locally.

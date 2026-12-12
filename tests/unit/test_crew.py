@@ -221,3 +221,183 @@ class ReferrerPolicy(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SignalOut(unittest.TestCase):
+    """Senders: destinations are checked and their keys never shown; the senders container gets only what should run."""
+
+    def setUp(self):
+        crew.init_db()
+        self.saved = (crew.api, crew.SENDERS, crew.ol_productions, crew.ol_production)
+        self.put = []
+        crew.SENDERS = "http://senders"
+        self.prods = [{"_id": "prod-1", "name": "Show", "status": "active"}]
+        crew.ol_productions = lambda: self.prods
+        crew.ol_production = lambda pid: next((p for p in self.prods if p["_id"] == pid), None)
+
+        def fake_api(base, method, path, body=None, **kw):
+            if base == crew.SENDERS and method == "PUT":
+                self.put.append(body["senders"])
+                return {"senders": [{"id": s["id"], "state": "sending", "kbps": 4200} for s in body["senders"]]}
+            if base == crew.SENDERS:
+                return {"senders": []}
+            return None
+        crew.api = fake_api
+        with crew.db() as con:
+            con.execute("DELETE FROM senders")
+            con.execute("DELETE FROM program_out")
+            con.execute("INSERT INTO program_out VALUES ('prod-1', 'output-1', 9049, 'p4ssphrase0123456789')")
+
+    def tearDown(self):
+        crew.api, crew.SENDERS, crew.ol_productions, crew.ol_production = self.saved
+
+    def test_youtube(self):
+        dest, fmt, hint = crew.sender_dest("youtube", {"key": "abcd-efgh-ijkl-mnop"})
+        self.assertEqual((dest, fmt), ("rtmps://a.rtmp.youtube.com/live2/abcd-efgh-ijkl-mnop", "flv"))
+        self.assertNotIn("abcd-efgh-ijkl", hint)
+        for bad in ("", "has space", "a/b", "x" * 200):
+            with self.assertRaises(crew.ApiError):
+                crew.sender_dest("youtube", {"key": bad})
+
+    def test_rtmp(self):
+        dest, fmt, hint = crew.sender_dest("rtmp", {"url": "rtmps://live.example.com:443/app/", "key": "s3cret-key"})
+        self.assertEqual((dest, fmt), ("rtmps://live.example.com:443/app/s3cret-key", "flv"))
+        self.assertEqual(hint, "live.example.com · key …-key")
+        for bad in ("http://x/app", "rtmp://", "rtmp://ho st/app", "file:///etc/passwd"):
+            with self.assertRaises(crew.ApiError):
+                crew.sender_dest("rtmp", {"url": bad})
+
+    def test_srt(self):
+        dest, fmt, hint = crew.sender_dest("srt", {"url": "srt://rx.example.com:9000", "passphrase": "0123456789ab"})
+        self.assertEqual(fmt, "mpegts")
+        self.assertEqual(dest, "srt://rx.example.com:9000?mode=caller&latency=500000&passphrase=0123456789ab&pbkeylen=16")
+        self.assertEqual(hint, "rx.example.com:9000 · encrypted · 500 ms")
+        # a pasted URL keeps its passphrase, stream id and latency (microseconds, as ffmpeg and Strom write it)
+        dest, _, _ = crew.sender_dest("srt", {"url": "srt://10.0.0.9:9000?passphrase=abcdefghijk&streamid=cam1&latency=200000"})
+        self.assertEqual(dest, "srt://10.0.0.9:9000?mode=caller&latency=200000&passphrase=abcdefghijk&pbkeylen=16&streamid=cam1")
+        for form in ({"url": "srt://rx:abc"}, {"url": "udp://rx:9000"}, {"url": "srt://rx:9000", "passphrase": "short"}):
+            with self.assertRaises(crew.ApiError):
+                crew.sender_dest("srt", form)
+        with self.assertRaises(crew.ApiError):
+            crew.sender_dest("ftp", {})
+
+    def test_sync_sends_only_switched_on_senders_of_live_productions(self):
+        on = crew.add_sender("prod-1", "youtube", "", {"key": "abcd-efgh"}, True)
+        crew.add_sender("prod-1", "srt", "Broadcaster", {"url": "srt://rx.example.com:9000"}, False)
+        spec = self.put[-1]
+        self.assertEqual([s["id"] for s in spec], [str(on)])
+        self.assertEqual(spec[0]["format"], "flv")
+        self.assertTrue(spec[0]["source"].startswith("srt://127.0.0.1:9049?mode=caller&passphrase=p4ssphrase"))
+        self.prods[0]["status"] = "inactive"
+        crew.senders_sync()
+        self.assertEqual(self.put[-1], [])
+
+    def test_open_live_down_leaves_senders_alone(self):
+        crew.add_sender("prod-1", "youtube", "", {"key": "abcd-efgh"}, True)
+        n = len(self.put)
+        crew.ol_productions = lambda: None
+        crew.senders_sync()
+        self.assertEqual(len(self.put), n)
+
+    def test_actions_and_state_hide_the_key(self):
+        crew.run_action("sender_add", {"production": "prod-1", "kind": "youtube", "key": "zzzz-yyyy-xxxx", "start": "1"}, "h")
+        with crew.db() as con:
+            sid = con.execute("SELECT id FROM senders").fetchone()[0]
+        with self.assertRaises(ValueError):
+            crew.run_action("sender_on", {"id": str(sid)}, "h")   # like live: "on" must be explicit
+        crew.run_action("sender_on", {"id": str(sid), "on": "0"}, "h")
+        self.assertEqual(self.put[-1], [])
+        row = crew.db().execute("SELECT * FROM senders").fetchone()
+        html = crew.signal_panel(self.prods[0], crew.db().execute("SELECT * FROM program_out").fetchone(), [row], {})
+        self.assertNotIn("zzzz-yyyy", html)
+        self.assertIn("key …xxxx", html)
+        crew.run_action("sender_delete", {"id": str(sid)}, "h")
+        self.assertIsNone(crew.db().execute("SELECT * FROM senders").fetchone())
+
+    def test_limit(self):
+        for i in range(8):
+            crew.add_sender("prod-1", "youtube", f"Y{i}", {"key": f"key-{i}-abcd"}, False)
+        with self.assertRaises(crew.ApiError):
+            crew.add_sender("prod-1", "youtube", "one more", {"key": "key-x-abcd"}, False)
+
+    def test_sender_cell(self):
+        row = {"id": 3, "enabled": 1}
+        self.assertIn("sending · 4200 kb/s", crew.sender_cell(row, {"3": {"state": "sending", "kbps": 4200}}, True, True))
+        self.assertIn("waiting for go-live", crew.sender_cell(row, {}, False, False))
+        self.assertIn("not answering", crew.sender_cell(row, None, True, True))
+        cell = crew.sender_cell(row, {"3": {"state": "retrying", "error": "Connection refused"}}, True, False)
+        self.assertIn("Stop, then Go live", cell)   # the feed isn't in the flow: that's the reason, not the ffmpeg error
+        self.assertIn("off", crew.sender_cell({"id": 3, "enabled": 0}, {}, True, True))
+
+
+class UdpListening(unittest.TestCase):
+    def test_reads_proc_net_udp(self):
+        f = os.path.join(_dir, "udp")
+        with open(f, "w") as fh:
+            fh.write("  sl  local_address rem_address   st\n   7: 00000000:2369 00000000:0000 07 00000000:00000000\n")
+        real_open = open
+        crew.open = lambda name, *a, **k: real_open(f if name.startswith("/proc/net/udp") else name, *a, **k)
+        try:
+            self.assertTrue(crew.udp_listening(0x2369))
+            self.assertFalse(crew.udp_listening(9010))
+        finally:
+            del crew.open
+
+
+class CheckIn(unittest.TestCase):
+    """The producer's check-in board: page opened, feed sending, on Intercom, on the map; only the checks that apply."""
+
+    def setUp(self):
+        crew.init_db()
+        self.saved = (crew.api, crew.IC, crew.OT_API, crew.ic_production)
+        crew.IC, crew.OT_API = "http://ic", "http://ot"
+        now = crew.time.time()
+        crew.ic_production = lambda iid: {"lines": [{"participants": [{"name": "Ola  Hansen - remote", "isActive": True},
+                                                                       {"name": "Gone", "isActive": False}]}]}
+
+        def fake_api(base, method, path, body=None, **kw):
+            if path.endswith("/guests"):
+                return [{"inviteId": "inv-k", "state": "on-air"}, {"inviteId": "inv-p", "state": "joined"}, {"inviteId": "inv-x", "state": "left"}]
+            if base == crew.OT_API:
+                return [{"username": "ola-hansen", "tst": now - 60}, {"username": "per", "tst": now - 7200}]
+            return None
+        crew.api = fake_api
+        with crew.db() as con:
+            con.execute("DELETE FROM people")
+            for name, role, ingest, inv, seen in (("Kari", "guest", "whip", "inv-k", 1), ("Per", "camera", "whip", "inv-p", None),
+                                                  ("Ola Hansen", "staff", "none", None, 1), ("Sven", "camera", "srt", None, None)):
+                con.execute("INSERT INTO people (token,name,tid,role,ingest,production_id,invite_id,seen,created) VALUES (?,?,?,?,?,?,?,?,0)",
+                            (f"t-{name}", name, "XX", role, ingest, "prod-1", inv, seen))
+            self.people = {p["name"]: p for p in con.execute("SELECT * FROM people")}
+
+    def tearDown(self):
+        crew.api, crew.IC, crew.OT_API, crew.ic_production = self.saved
+
+    def states(self, ci, name):
+        return {c: st for c, st, _ in ci[self.people[name]["id"]]}
+
+    def test_checks(self):
+        ci = crew.checkin({"_id": "prod-1", "status": "active"}, list(self.people.values()), "12")
+        self.assertEqual(self.states(ci, "Kari"), {"page": "ok", "feed": "ok", "map": ""})          # guests: no Intercom
+        self.assertEqual(self.states(ci, "Per"), {"page": "", "feed": "ok", "intercom": "", "map": "warn"})   # joined = arriving
+        self.assertEqual(self.states(ci, "Ola Hansen"), {"page": "ok", "intercom": "ok", "map": "ok"})   # "- remote": talk bridge
+        self.assertEqual(self.states(ci, "Sven"), {"page": "", "intercom": "", "map": ""})         # SRT feed: Studio shows it
+        self.assertIn("1/4 checked in", crew.checkin_summary(list(self.people.values()), ci))
+        self.assertEqual(ci[self.people["Kari"]["id"]][1][2], "on air")
+
+    def test_summary(self):
+        saved = (crew.ol_productions, crew.intercom_for)
+        crew.ol_productions = lambda: [{"_id": "prod-1", "status": "active"}, {"_id": "prod-2", "status": "inactive"}]
+        crew.intercom_for = lambda pid, prod=None: "12"
+        with crew.db() as con:
+            con.execute("DELETE FROM senders")
+        try:
+            self.assertEqual(crew.summary(), {"live": "1 / 2", "checked_in": "1 / 4", "sending": "0 / 0"})
+            crew.ol_productions = lambda: None
+            self.assertEqual(crew.summary()["live"], "Open Live down")
+        finally:
+            crew.ol_productions, crew.intercom_for = saved
+
+    def test_not_live(self):
+        ci = crew.checkin({"_id": "prod-1", "status": "inactive"}, [self.people["Kari"]], None)
+        self.assertEqual(ci[self.people["Kari"]["id"]][1], ("feed", "", "no feed: the production is not live"))

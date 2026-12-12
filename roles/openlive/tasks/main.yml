@@ -23,7 +23,7 @@
     owner: "{{ obcell_user }}"
     group: "{{ obcell_user }}"
     mode: "0775"
-  loop: ["", caddy, rtmps-relay, graphics, data, data/strom]
+  loop: ["", caddy, rtmps-relay, senders, graphics, data, data/strom]
 
 - name: Source changes are counted from here (git_patched_any_changed)
   ansible.builtin.set_fact:
@@ -38,7 +38,7 @@
     owner: "{{ obcell_user }}"
     patches: "{{ src_repo.patches | map('regex_replace', '^', role_path ~ '/files/patches/') | list }}"
   loop:
-    - {repo: "https://github.com/Eyevinn/open-live.git", dir: open-live, version: v0.8.0, patches: [open-live-trusted-hosts.patch, open-live-trusted-hosts-wildcard.patch]}
+    - {repo: "https://github.com/Eyevinn/open-live.git", dir: open-live, version: v0.8.0, patches: [open-live-trusted-hosts.patch, open-live-trusted-hosts-wildcard.patch, open-live-srt-output-decrypt.patch]}
     - {repo: "https://github.com/Eyevinn/open-live-studio.git", dir: open-live-studio, version: v0.8.0, patches: [open-live-studio-local-font.patch]}
   loop_control:
     loop_var: src_repo
@@ -96,6 +96,16 @@
   loop: [Dockerfile, relay.sh]
   register: relay_src
 
+- name: Senders (program feed out to YouTube, RTMP, SRT; driven by the crew dashboard)
+  ansible.builtin.copy:
+    src: "senders/{{ item }}"
+    dest: "{{ obcell_home }}/openlive/senders/{{ item }}"
+    owner: "{{ obcell_user }}"
+    group: "{{ obcell_user }}"
+    mode: "0644"
+  loop: [Dockerfile, senders.py]
+  register: senders_src
+
 - name: RTMPS feed list (from secrets if present, else placeholders)
   vars:
     _feeds: >-
@@ -133,7 +143,7 @@
   community.docker.docker_compose_v2:
     project_src: "{{ obcell_home }}/openlive"
     state: present
-    build: "{{ 'always' if (openlive_rebuild or fonts is changed or relay_src is changed) else 'policy' }}"
+    build: "{{ 'always' if (openlive_rebuild or fonts is changed or relay_src is changed or senders_src is changed) else 'policy' }}"
     remove_orphans: false
   register: openlive_up
 

@@ -132,6 +132,21 @@ services:
     volumes:
       - ./rtmps-relay/feeds.conf:/config/feeds.conf:ro
 
+  # Signal out: one ffmpeg per destination set on the crew dashboard (YouTube, RTMP(S), SRT push), each pulling the
+  # production's program feed (an SRT listener output on 127.0.0.1) and pushing a remuxed copy. Kept out of Strom's
+  # pipeline on purpose: a platform dropping the connection must not stop the production. API on 127.0.0.1 only.
+  senders:
+    build: ./senders
+    restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+    network_mode: host
+    {{ container_cpuset_line }}
+    environment:
+      SENDERS_PORT: "{{ senders_port }}"
+
   authelia:
     image: authelia/authelia@sha256:bd97cff4fcbf715b5ff1f9ae286afbe6033afce385302520b0368122d43a6f54
     restart: unless-stopped

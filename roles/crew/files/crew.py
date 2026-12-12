@@ -4,7 +4,9 @@ Runs on 127.0.0.1 (port from config.json) behind Caddy:
   /crew/            admin dashboard, behind the Authelia login (Caddy passes Remote-User)
   /crew/p/<token>   a person's own page, no login: the random token in the link is the key
   /crew/api/...     the same as JSON, for the Obcell MCP server and scripts (Remote-User required, JSON bodies only):
-                    GET api/state; POST api/quick, api/add, api/live, api/end, api/delete, api/renew, api/link
+                    GET api/state, api/cells, api/summary (counts for the portal tile); POST api/quick, api/add, api/live, api/end, api/delete, api/renew,
+                    api/link, api/sender_add, api/sender_on, api/sender_delete
+  /crew/sheet/<id>  every personal link of a production as a QR code, to show on a screen or print
 
 Adding a person creates what their role needs, in the other Obcell services:
   guest            an Open Live WHIP source on a guest slot (with a return feed) + a guest invite link
@@ -18,6 +20,14 @@ OwnTracks setup QR code with their name and tracker ID (everyone).
 Quick production (dashboard, top): one form creates the Open Live production and an Intercom production
 with its lines, links them, adds a pasted roster and goes live, so a show needs no Studio panel to set up.
 "End" removes everyone and deletes the production (and the Intercom production, if it was made here).
+
+Check-in board: per person, whether they opened their page, their feed is arriving (browser and phone cameras, guests),
+they are on an Intercom line, and their phone is on the OwnTracks map. The dashboard refreshes those cells by itself.
+
+Signal out: each production's program feed is an Open Live SRT listener output on its own port (pull it from the LAN
+or tailnet). Senders (YouTube, RTMP(S), SRT push) are ffmpeg processes in the senders container that copy that feed out;
+crew keeps their keys and tells the container which should run. They start and stop while live, and a failing one never
+touches the production (Strom's own RTMP output would stop the whole pipeline).
 
 Cloudflare Tunnel (optional): personal pages also answer on the tunnel's public name (Caddy's public site), and
 pages opened there use public links throughout. Talkback on those pages goes through the talk bridge, because
@@ -52,6 +62,8 @@ IC_WHIP_KEY = C.get("intercom_whip_key")  # its WHIP_AUTH_KEY: ends WHIP/WHEP pa
 TUNNEL = C.get("tunnel")            # {"mode": "quick"|"named", "hostname": ..., "metrics": ...}, or null
 TALK = C.get("talk_bridge")         # http://127.0.0.1:9106, or null
 TURN = C.get("turn")                # {"key_id", "api_token", "ttl"} for Cloudflare TURN, or null (STUN only)
+SENDERS = C.get("senders")          # http://127.0.0.1:9108: the senders container (program feed out), or null
+OT_API = C.get("owntracks_api")     # http://127.0.0.1:8083/api/0: the OwnTracks Recorder (who is on the map), or null
 STUN = [{"urls": ["stun:stun.cloudflare.com:3478"]}]
 WHIP_INGESTS = ("whip", "whipenc")  # both are Open Live guest slots with an invite
 TALK_LOCK = threading.Lock()        # guards the talks table: a session is registered only while its person exists
@@ -79,12 +91,20 @@ def init_db():
               invite_id TEXT, invite_token TEXT, invite_expires TEXT, created INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS links (production_id TEXT PRIMARY KEY, intercom_id TEXT);
             CREATE TABLE IF NOT EXISTS talks (sid TEXT PRIMARY KEY, token TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS program_out (production_id TEXT PRIMARY KEY, output_id TEXT NOT NULL,
+              port INTEGER NOT NULL, passphrase TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS senders (id INTEGER PRIMARY KEY, production_id TEXT NOT NULL, name TEXT NOT NULL,
+              kind TEXT NOT NULL, dest TEXT NOT NULL, hint TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0,
+              created INTEGER NOT NULL);
             """)
             # added with quick productions: staff positions, and which Intercom productions we made ourselves
             if "position" not in {r[1] for r in con.execute("PRAGMA table_info(people)")}:
                 con.execute("ALTER TABLE people ADD COLUMN position TEXT")
             if "owned" not in {r[1] for r in con.execute("PRAGMA table_info(links)")}:
                 con.execute("ALTER TABLE links ADD COLUMN owned INTEGER NOT NULL DEFAULT 0")
+            # added with the check-in board: when the person last opened their page
+            if "seen" not in {r[1] for r in con.execute("PRAGMA table_info(people)")}:
+                con.execute("ALTER TABLE people ADD COLUMN seen INTEGER")
     finally:
         os.umask(old)
     os.chmod(DB_PATH, 0o600)
@@ -169,8 +189,9 @@ def free_srt_port():
     lo, hi = C["srt_ports"]
     with db() as con:
         used = {r[0] for r in con.execute("SELECT srt_port FROM people WHERE srt_port IS NOT NULL")}
-    for src in api(OL, "GET", "/sources") or []:
-        m = re.match(r"srt://:(\d+)", src.get("address", ""))
+        used |= {r[0] for r in con.execute("SELECT port FROM program_out")}
+    for item in (api(OL, "GET", "/sources") or []) + (api(OL, "GET", "/outputs") or []):   # listeners made in Studio too
+        m = re.match(r"srt://:(\d+)", item.get("address") or item.get("url") or "")
         if m:
             used.add(int(m.group(1)))
     for port in range(lo, hi + 1):
@@ -367,9 +388,14 @@ def set_live(pid, on, host):
     q = urllib.parse.quote(pid)
     if on:
         ensure_invites(pid)   # a production that was stopped lost its invites
+        try:
+            ensure_program_out(pid)   # before activating: Open Live builds the outputs into the flow then
+        except ApiError as e:   # the show goes on without it; the Signal out panel says so
+            print(f"{time.strftime('%F %T')} program feed for {pid}: {e}", flush=True)
         api(OL, "POST", f"/productions/{q}/activate", headers=openlive_fwd(host))
     else:
         api(OL, "POST", f"/productions/{q}/deactivate", timeout=120)   # may upload a recording first
+    senders_sync()
 
 
 def quick_production(name, lines_text, roster_text, golive, host):
@@ -460,8 +486,172 @@ def end_production(pid):
         if err:
             errors.append(f"Open Live production deleted, but the Intercom production is still there: {err}")
     with db() as con:
+        out = con.execute("SELECT output_id FROM program_out WHERE production_id=?", (pid,)).fetchone()
+        con.execute("DELETE FROM senders WHERE production_id=?", (pid,))
+    senders_sync()
+    if out:   # its production is gone, so Open Live lets the output go
+        try:
+            api(OL, "DELETE", f"/outputs/{urllib.parse.quote(out[0])}", ok404=True)
+        except ApiError as e:
+            errors.append(f"the program feed output is still in Open Live: {e}")
+    with db() as con:
+        con.execute("DELETE FROM program_out WHERE production_id=?", (pid,))
         con.execute("DELETE FROM links WHERE production_id=?", (pid,))
     return errors
+
+
+# ---------------------------------------------------------------- signal out
+# Every production gets its program feed as an SRT listener output on its own port from crew's SRT range: anyone on
+# the LAN or tailnet can pull it, and the senders container pulls it on 127.0.0.1 and pushes copies to YouTube, RTMP(S)
+# or SRT destinations. Strom's own RTMP output is not used: when the platform drops the connection it stops the whole
+# pipeline (testplan F8); a sender that fails only stops itself.
+YOUTUBE_INGEST = "rtmps://a.rtmp.youtube.com/live2/"
+SENDER_KINDS = {"youtube": "YouTube", "rtmp": "RTMP(S)", "srt": "SRT push"}
+
+
+def ensure_program_out(pid):
+    """Make or repair the production's program feed output. Outputs only join the flow when the production is
+    activated, so this runs before go-live. Returns the program_out row."""
+    q = urllib.parse.quote(pid)
+    with LOCK:
+        prod = ol_production(pid)
+        if not prod:
+            raise ApiError("production not found")
+        with db() as con:
+            row = con.execute("SELECT * FROM program_out WHERE production_id=?", (pid,)).fetchone()
+        if row and not api(OL, "GET", f"/outputs/{urllib.parse.quote(row['output_id'])}", ok404=True):
+            with db() as con:   # deleted in Studio: make a new one
+                con.execute("DELETE FROM program_out WHERE production_id=?", (pid,))
+            row = None
+        if not row:
+            port, passphrase = free_srt_port(), secrets.token_hex(16)
+            out = api(OL, "POST", "/outputs", {"name": f"Program feed · {prod.get('name', pid)}"[:200], "outputType": "mpegtssrt",
+                                               "url": f"srt://:{port}?mode=listener&passphrase={passphrase}"})
+            with db() as con:
+                con.execute("INSERT INTO program_out (production_id, output_id, port, passphrase) VALUES (?,?,?,?)",
+                            (pid, out["id"], port, passphrase))
+                row = con.execute("SELECT * FROM program_out WHERE production_id=?", (pid,)).fetchone()
+        if not any(a.get("outputId") == row["output_id"] for a in prod.get("outputAssignments") or []):
+            api(OL, "POST", f"/productions/{q}/outputs", {"outputId": row["output_id"]})
+    return row
+
+
+def udp_listening(port):
+    """Is something on this host bound to UDP port (Strom is on the host network)? Tells whether the program feed is
+    in the running flow: an output assigned while the production was live only joins at the next go-live."""
+    for name in ("/proc/net/udp", "/proc/net/udp6"):
+        try:
+            with open(name) as f:
+                next(f)
+                if any(line.split()[1].rsplit(":", 1)[1] == f"{port:04X}" for line in f):
+                    return True
+        except (OSError, IndexError, StopIteration):
+            pass
+    return False
+
+
+def program_urls(row):
+    return [f"srt://{h}:{row['port']}?mode=caller&passphrase={row['passphrase']}&latency=200000" for h in C["srt_hosts"]]
+
+
+def sender_dest(kind, form):
+    """(destination URL, ffmpeg format, hint for the dashboard) from the add form. The URL carries the stream key or
+    passphrase: it is stored for the senders container and never shown again."""
+    key = (form.get("key") or "").strip()
+    url = (form.get("url") or "").strip()
+    if kind == "youtube":
+        if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", key):
+            raise ApiError("paste the stream key from YouTube Studio (Go live → Stream → Stream key)")
+        return YOUTUBE_INGEST + key, "flv", f"key …{key[-4:]}"
+    if kind == "rtmp":
+        m = re.fullmatch(r"(rtmps?)://([A-Za-z0-9.-]+)(:\d{1,5})?(/[!-~]*)?", url)
+        if not m:
+            raise ApiError("the server URL must look like rtmps://live.example.com/app")
+        if key and not re.fullmatch(r"[!-~]{1,512}", key):
+            raise ApiError("the stream key has spaces or odd characters")
+        return (url.rstrip("/") + "/" + key if key else url), "flv", m.group(2) + (f" · key …{key[-4:]}" if key else "")
+    if kind == "srt":
+        parts = urllib.parse.urlsplit(url)
+        try:
+            port = parts.port
+        except ValueError:
+            port = None
+        if parts.scheme != "srt" or not parts.hostname or not port or not re.fullmatch(r"[A-Za-z0-9.:-]+", parts.hostname):
+            raise ApiError("the address must look like srt://receiver.example.com:9000")
+        given = {k: v[0] for k, v in urllib.parse.parse_qs(parts.query).items()}
+        passphrase = (form.get("passphrase") or "").strip() or given.get("passphrase", "")
+        if passphrase and not 10 <= len(passphrase) <= 79:
+            raise ApiError("an SRT passphrase has 10 to 79 characters")
+        try:
+            latency = int(form.get("latency") or 0) or int(given.get("latency", 0)) // 1000 or 500
+        except ValueError:
+            raise ApiError("latency is in milliseconds") from None
+        params = {"mode": "caller", "latency": max(20, min(latency, 8000)) * 1000}
+        if passphrase:
+            params.update(passphrase=passphrase, pbkeylen=16)
+        if given.get("streamid"):
+            params["streamid"] = given["streamid"]
+        host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+        return (f"srt://{host}:{port}?" + urllib.parse.urlencode(params), "mpegts",
+                f"{host}:{port}" + (" · encrypted" if passphrase else "") + f" · {params['latency'] // 1000} ms")
+    raise ApiError("kind must be youtube, rtmp or srt")
+
+
+def add_sender(pid, kind, name, form, start):
+    if not ol_production(pid):
+        raise ApiError("production not found")
+    dest, _, hint = sender_dest(kind, form)
+    name = " ".join((name or "").split())[:60] or SENDER_KINDS[kind]
+    with db() as con:
+        if con.execute("SELECT COUNT(*) FROM senders WHERE production_id=?", (pid,)).fetchone()[0] >= 8:
+            raise ApiError("at most 8 senders per production")
+        cur = con.execute("INSERT INTO senders (production_id, name, kind, dest, hint, enabled, created) VALUES (?,?,?,?,?,?,?)",
+                          (pid, name, kind, dest, hint, 1 if start else 0, int(time.time())))
+        sid = cur.lastrowid
+    senders_sync()
+    return sid
+
+
+def senders_sync(prods=None):
+    """Hand the senders container the complete wanted set: switched-on senders of live productions. Returns its
+    status by sender id, or None when it can't be reached. Also runs every 10 s (sync_loop), so senders follow
+    Stop / Go live made in Studio and come back after a restart of the container."""
+    if not SENDERS:
+        return None
+    with db() as con:
+        rows = con.execute("SELECT s.id, s.kind, s.dest, s.production_id, o.port, o.passphrase FROM senders s "
+                           "JOIN program_out o ON o.production_id = s.production_id WHERE s.enabled=1").fetchall()
+    if rows and prods is None:
+        prods = ol_productions()
+        if prods is None:   # Open Live not answering: leave running senders alone
+            return sender_status()
+    active = {p["_id"] for p in prods or [] if p.get("status") == "active"}
+    specs = [{"id": str(r["id"]), "format": "mpegts" if r["kind"] == "srt" else "flv", "dest": r["dest"],
+              "source": f"srt://127.0.0.1:{r['port']}?mode=caller&passphrase={r['passphrase']}&latency=200000"}
+             for r in rows if r["production_id"] in active]
+    try:
+        return {s["id"]: s for s in api(SENDERS, "PUT", "/senders", {"senders": specs}).get("senders", [])}
+    except (ApiError, AttributeError, KeyError, TypeError) as e:
+        print(f"{time.strftime('%F %T')} senders: {e}", flush=True)
+        return None
+
+
+def sender_status():
+    if not SENDERS:
+        return None
+    try:
+        return {s["id"]: s for s in api(SENDERS, "GET", "/status", timeout=3).get("senders", [])}
+    except (ApiError, AttributeError, KeyError, TypeError):
+        return None
+
+
+def sync_loop():
+    while True:
+        time.sleep(10)
+        try:
+            senders_sync()
+        except Exception as e:   # never let the loop die
+            print(f"{time.strftime('%F %T')} senders sync: {e}", flush=True)
 
 
 _pub = [0.0, None]
@@ -572,10 +762,15 @@ def qr_svg(data):
         return ""
 
 
+def ot_user(p):
+    """The OwnTracks user name a person's setup link gives their phone (the Recorder files their positions under it)."""
+    return re.sub(r"[^a-z0-9]+", "-", p["name"].lower()).strip("-") or "crew"
+
+
 def owntracks_uri(p, public_name=None):
     url = f"https://{public_name}{C['owntracks_pub_path']}" if public_name and C.get("owntracks_pub_path") else C["owntracks_url"]
     cfg = {"_type": "configuration", "mode": 3, "url": url, "auth": False,
-           "username": re.sub(r"[^a-z0-9]+", "-", p["name"].lower()).strip("-") or "crew",
+           "username": ot_user(p),
            "deviceId": "phone", "tid": p["tid"]}
     raw = base64.b64encode(json.dumps(cfg, separators=(",", ":")).encode()).decode()
     return "owntracks:///config?inline=" + urllib.parse.quote(raw, safe="")
@@ -602,54 +797,180 @@ def srt_urls(p):
 
 
 CSS = """
-:root{--bg:#0f1215;--panel:#171b20;--fg:#e8ebee;--muted:#98a2ad;--line:#2a3038;--accent:#6fb3d2;--ok:#4cc47e;--warn:#e3a23b;--bad:#f06a5f;color-scheme:dark}
-@media (prefers-color-scheme: light){:root{--bg:#f5f6f8;--panel:#fff;--fg:#16191d;--muted:#5f6872;--line:#e0e3e8;--accent:#2f6f8f;--ok:#1f8a4c;--warn:#b26a00;--bad:#c8352b;color-scheme:light}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:16px}
-main{max-width:900px;margin:0 auto;display:grid;gap:18px}main.narrow{max-width:560px}
-h1{font-size:1.45rem;margin:0}h2{font-size:.78rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 8px;font-weight:600}
-a{color:var(--accent)}.muted{color:var(--muted)}.small{font-size:.82rem}
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;min-width:0}
-.mono{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:.82rem;overflow-wrap:anywhere}
-table{width:100%;border-collapse:collapse;font-size:.88rem}td,th{text-align:left;padding:6px;border-bottom:1px solid var(--line);vertical-align:middle}
-th{color:var(--muted);font-size:.72rem;text-transform:uppercase;letter-spacing:.04em;font-weight:600}
-.pill{display:inline-block;font-size:.72rem;padding:1px 8px;border-radius:99px;border:1px solid var(--line);color:var(--muted)}
-.pill.ok{color:var(--ok);border-color:var(--ok)}.pill.warn{color:var(--warn);border-color:var(--warn)}.pill.bad{color:var(--bad);border-color:var(--bad)}
-form.inline{display:inline}button,.btn{font:600 .85rem system-ui,sans-serif;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--fg);padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-block}
-button.primary,.btn.primary{background:var(--accent);border-color:var(--accent);color:#06131a}button.danger{color:var(--bad);border-color:var(--bad)}
-.add{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-top:10px}.add label{display:grid;gap:3px;font-size:.75rem;color:var(--muted)}
-input,select{font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);min-width:0}
-.err{border:1px solid var(--bad);color:var(--bad);border-radius:10px;padding:10px 12px}
-.qr{background:#fff;padding:8px;border-radius:10px;width:min(100%,15rem)}.qr svg{display:block;width:100%;height:auto}
-.qr.sm{width:min(100%,9rem)}.grid2{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
-.big{font-size:1.15rem;font-weight:650}.step{display:grid;gap:8px}
-textarea{font:inherit;font-size:.9rem;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);width:100%;min-height:9rem}
-.quick{display:grid;gap:12px;grid-template-columns:1fr 1fr}.quick label{display:grid;gap:3px;font-size:.75rem;color:var(--muted)}
-.quick .wide{grid-column:1/-1}.quick .hint{font-size:.72rem;color:var(--muted);font-weight:normal}
-.roster{display:grid;gap:12px;grid-template-columns:minmax(0,3fr) minmax(220px,2fr);align-items:start}
-.roles{margin:0;font-size:.8rem;display:grid;grid-template-columns:auto 1fr;gap:4px 10px;align-items:baseline;padding:8px 10px;border:1px solid var(--line);border-radius:8px}
-.roles dt{font-family:ui-monospace,monospace;color:var(--fg);white-space:nowrap}.roles dd{margin:0;color:var(--muted)}
-.roles .foot{grid-column:1/-1;margin-top:4px;padding-top:6px;border-top:1px solid var(--line);color:var(--muted)}
-.quick .go{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+:root{--bg:#0d1014;--panel:#151a20;--panel2:#1b2129;--fg:#e6e9ed;--muted:#8d97a3;--line:#252c35;--line2:#343c47;
+--accent:#5aa9e6;--accent-fg:#04121d;--ring:rgba(90,169,230,.35);--ok:#3fbf7f;--warn:#e0a03a;--bad:#ef6464;--live:#e5484d;
+--ok-bg:rgba(63,191,127,.14);--warn-bg:rgba(224,160,58,.14);--bad-bg:rgba(239,100,100,.14);--mute-bg:rgba(141,151,163,.13);
+--shadow:0 1px 2px rgba(0,0,0,.35);color-scheme:dark}
+@media (prefers-color-scheme: light){:root{--bg:#f3f4f6;--panel:#fff;--panel2:#f7f8fa;--fg:#14181d;--muted:#5b6571;--line:#e4e7eb;
+--line2:#d2d7dd;--accent:#1d6fb8;--accent-fg:#fff;--ring:rgba(29,111,184,.25);--ok:#18794a;--warn:#9a5b00;--bad:#c1292e;--live:#d92d33;
+--ok-bg:#e5f3eb;--warn-bg:#fbf0db;--bad-bg:#fbe6e6;--mute-bg:#eef0f3;--shadow:0 1px 2px rgba(16,24,40,.06);color-scheme:light}}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:14.5px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;
+-webkit-font-smoothing:antialiased}
+p{margin:0}a{color:var(--accent);text-underline-offset:2px}
+.top{background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+.top-in{max-width:1080px;margin:0 auto;padding:0 20px;min-height:52px;display:flex;align-items:center;gap:12px}
+.top.narrow .top-in{max-width:600px}
+.brand{display:flex;align-items:center;gap:9px;font-weight:700;letter-spacing:-.01em;color:var(--fg);text-decoration:none;font-size:1rem}
+.logo{width:12px;height:12px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px var(--panel),0 0 0 5px var(--accent)}
+.crumb{color:var(--muted);font-weight:500;padding-left:12px;border-left:1px solid var(--line2);min-width:0;overflow:hidden;
+text-overflow:ellipsis;white-space:nowrap}.crumb a{color:inherit;text-decoration:none}.crumb a:hover{color:var(--fg)}
+.top-r{margin-left:auto;display:flex;gap:8px;align-items:center;min-width:0}
+.top-r .pill{max-width:42vw;overflow:hidden;text-overflow:ellipsis}
+main{max-width:1080px;margin:0 auto;padding:28px 20px 48px;display:grid;gap:20px}
+main.narrow{max-width:600px;padding-top:22px;gap:14px}
+h1{font-size:1.6rem;line-height:1.2;margin:0;font-weight:700;letter-spacing:-.02em}
+h2{font-size:1.02rem;line-height:1.3;margin:0;font-weight:600;letter-spacing:-.005em}
+h3{font-size:.7rem;margin:0;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
+.lead{color:var(--muted);margin-top:6px;max-width:72ch}
+.eyebrow{display:flex;gap:8px;align-items:center;color:var(--muted);font-size:.84rem;margin-bottom:8px;flex-wrap:wrap}
+.muted{color:var(--muted)}.small{font-size:.83rem}.grow{flex:1}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.stack{display:grid;gap:10px}
+.card,.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);min-width:0}
+.panel{padding:18px}
+.card-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:14px 18px;border-bottom:1px solid var(--line)}
+.card-h .sub{color:var(--muted);font-size:.84rem}
+details:not([open])>.card-h{border-bottom:0}
+.card-b{padding:16px 18px;display:grid;gap:14px}
+.card-s{padding:14px 18px;border-top:1px solid var(--line);display:grid;gap:12px}
+.n{width:24px;height:24px;border-radius:50%;background:var(--accent);color:var(--accent-fg);font-size:.78rem;font-weight:700;
+display:inline-flex;align-items:center;justify-content:center;flex:none}
+.sec-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-height:28px}
+summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}
+.disc::before{content:"";width:6px;height:6px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);
+transform:rotate(-45deg);transition:transform .15s;margin:0 4px 0 2px;flex:none;display:inline-block}
+details[open]>.disc::before{transform:rotate(45deg)}
+summary.small{display:inline-flex;align-items:center;gap:6px;color:var(--muted)}summary.small:hover{color:var(--fg)}
+.mono,code{font-family:ui-monospace,"SF Mono","Cascadia Mono",Menlo,Consolas,monospace;font-size:.82rem}.mono{overflow-wrap:anywhere}
+.t-wrap{margin:0 -18px;overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:.9rem}
+th{text-align:left;font-size:.68rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding:8px 10px;
+border-bottom:1px solid var(--line);white-space:nowrap;background:var(--panel2)}
+td{padding:10px;border-bottom:1px solid var(--line);vertical-align:middle}tbody tr:last-child td{border-bottom:0}
+.t-wrap th:first-child,.t-wrap td:first-child{padding-left:18px}.t-wrap th:last-child,.t-wrap td:last-child{padding-right:18px}
+tbody tr:hover td{background:var(--panel2)}
+.name{font-weight:600}.tid{margin-left:6px;font:600 .7rem ui-monospace,Menlo,monospace;color:var(--muted);background:var(--mute-bg);
+padding:2px 5px;border-radius:4px}
+.actions{white-space:nowrap;text-align:right}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:.74rem;font-weight:600;line-height:1;padding:5px 9px;border-radius:99px;
+background:var(--mute-bg);color:var(--muted);white-space:nowrap}
+.pill.ok{background:var(--ok-bg);color:var(--ok)}.pill.warn{background:var(--warn-bg);color:var(--warn)}.pill.bad{background:var(--bad-bg);color:var(--bad)}
+.dot::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+.ci{display:flex;flex-wrap:wrap;gap:4px}
+.badge{display:inline-flex;align-items:center;gap:6px;font-size:.68rem;font-weight:800;letter-spacing:.08em;text-transform:uppercase;
+padding:5px 8px;border-radius:5px;background:var(--mute-bg);color:var(--muted);line-height:1;white-space:nowrap}
+.badge::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.badge.live{background:var(--live);color:#fff}.badge.live::before{animation:pulse 1.6s ease-in-out infinite}
+.badge.warn{background:var(--warn-bg);color:var(--warn)}
+@keyframes pulse{50%{opacity:.3}}@media (prefers-reduced-motion:reduce){.badge.live::before{animation:none}}
+button,.btn{font:600 .84rem/1 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;height:34px;padding:0 14px;border-radius:8px;
+border:1px solid var(--line2);background:var(--panel);color:var(--fg);cursor:pointer;text-decoration:none;display:inline-flex;
+align-items:center;justify-content:center;gap:6px;white-space:nowrap;transition:background .12s,border-color .12s,color .12s}
+button:hover,.btn:hover{background:var(--panel2);border-color:var(--muted)}
+button:disabled{opacity:.5;cursor:default}
+button.primary,.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+button.golive{background:var(--live);border-color:var(--live);color:#fff}
+button.primary:hover,.btn.primary:hover,button.golive:hover{filter:brightness(1.08)}
+button.danger,.btn.danger{color:var(--bad)}button.danger:hover,.btn.danger:hover{background:var(--bad-bg);border-color:var(--bad)}
+.ghost{background:transparent!important;border-color:transparent!important}.ghost:hover{background:var(--mute-bg)!important}
+.sm{height:28px;padding:0 10px;font-size:.8rem;border-radius:7px}.lg{height:44px;padding:0 18px;font-size:.95rem}
+button.done{color:var(--ok);border-color:var(--ok)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+form.inline{display:inline}
+input,select,textarea{font:inherit;font-size:.9rem;height:34px;padding:0 10px;border-radius:8px;border:1px solid var(--line2);
+background:var(--bg);color:var(--fg);min-width:0}
+textarea{height:auto;min-height:9.5rem;padding:8px 10px;width:100%;resize:vertical;line-height:1.5}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--ring)}
+input:disabled,select:disabled{opacity:.45}input[type=checkbox]{height:16px;width:16px;accent-color:var(--accent);margin:0}
+.add{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+.add label,.quick label{display:grid;gap:5px;font-size:.76rem;font-weight:600;color:var(--muted)}
+.add label[hidden]{display:none}
+label.check{display:flex;flex-direction:row;gap:8px;align-items:center;font-size:.88rem;font-weight:500;color:var(--fg);height:34px}
+.err,.note{border-radius:10px;padding:12px 14px;font-size:.9rem}
+.err{background:var(--bad-bg);color:var(--bad);border:1px solid var(--bad)}
+.note{background:var(--warn-bg);border:1px solid var(--warn)}.note ul{margin:6px 0 0;padding-left:18px}
+.page-h{display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap}.page-h>div:first-child{flex:1;min-width:240px}
+.quick{display:grid;gap:14px;grid-template-columns:1fr 1fr}.quick .wide{grid-column:1/-1}
+.quick .hint{font-weight:500;color:var(--muted)}
+.roster{display:grid;gap:14px;grid-template-columns:minmax(0,3fr) minmax(220px,2fr);align-items:start}
+.roles{margin:21px 0 0;font-size:.8rem;display:grid;grid-template-columns:auto 1fr;gap:5px 12px;align-items:baseline;padding:10px 12px;
+border:1px solid var(--line);border-radius:8px;background:var(--panel2)}
+.roles dt{font-family:ui-monospace,Menlo,monospace;color:var(--fg);white-space:nowrap}.roles dd{margin:0;color:var(--muted)}
 .roles dt.any{font-family:inherit;font-style:italic;color:var(--muted)}
-.roster .roles{margin-top:1.3rem}
-@media (max-width:640px){.roster,.quick{grid-template-columns:1fr}.roster .roles{margin-top:0}}.check{display:flex!important;gap:6px;align-items:center;font-size:.9rem!important;color:var(--fg)!important}
-.note{border:1px solid var(--warn);border-radius:10px;padding:10px 12px}.note li{margin:2px 0}
-.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
-.talk-lines{display:flex;gap:6px;flex-wrap:wrap}button.on{background:var(--ok);border-color:var(--ok);color:#04150b}
-#talk-mic{font-size:1rem;padding:12px 18px;width:100%}#talk-mic.live{background:var(--bad);border-color:var(--bad);color:#fff}.bar .end{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
-@media (max-width:560px){.hide-sm{display:none}}
+.roles .foot{grid-column:1/-1;margin-top:4px;padding-top:8px;border-top:1px solid var(--line)}
+.go{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start}.addp{flex:0 1 auto}
+.addp[open]{flex-basis:100%;order:2;border-top:1px solid var(--line);padding-top:14px}
+.addp[open]>summary{margin-bottom:12px}
+.feedline{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.lbl{font-size:.84rem;color:var(--muted);font-weight:600}
+.out-b{display:grid;gap:12px;margin-top:12px}
+.field{display:grid;gap:4px;min-width:0}.field-l{font-size:.74rem;font-weight:600;color:var(--muted)}
+.field-v{display:flex;gap:8px;align-items:center;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:5px 5px 5px 11px}
+.field-v code{flex:1;overflow-wrap:anywhere;font-size:.8rem;line-height:1.45;padding:3px 0;min-width:0}
+.fields2{display:grid;gap:10px;grid-template-columns:2fr 1fr}
+.kv{display:grid;grid-template-columns:max-content 1fr;gap:6px 18px;margin:0;font-size:.88rem}.kv dt{color:var(--muted)}.kv dd{margin:0}
+.qr{background:#fff;padding:10px;border-radius:10px;width:14rem;max-width:100%;border:1px solid var(--line)}.qr svg{display:block;width:100%;height:auto;aspect-ratio:1/1}
+.qr.qsm{width:10rem}
+.share-grid{display:grid;gap:18px;grid-template-columns:auto 1fr;align-items:start}
+.hero{padding:4px 0 6px}
+.empty{text-align:center;padding:36px 22px}.empty p{margin-top:8px}
+.pfoot{color:var(--muted);font-size:.8rem;text-align:center;max-width:80ch;margin:0 auto}
+.talk-lines{display:flex;gap:6px;flex-wrap:wrap}button.on{background:var(--ok);border-color:var(--ok);color:#fff}
+#talk-mic{height:56px;font-size:1rem;width:100%}#talk-mic.live{background:var(--live);border-color:var(--live);color:#fff}
+.sheet{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+.sheet .panel{display:grid;gap:6px;justify-items:center;text-align:center;break-inside:avoid}.sheet .qr{width:12rem;margin:6px 0}
+@media (max-width:640px){main{padding:18px 12px 36px}.top-in{padding:0 12px}.quick,.roster,.share-grid,.fields2{grid-template-columns:1fr}
+.roles{margin-top:0}.card-h,.card-b,.card-s{padding-left:14px;padding-right:14px}.t-wrap{margin:0 -14px}
+.t-wrap th:first-child,.t-wrap td:first-child{padding-left:14px}.t-wrap th:last-child,.t-wrap td:last-child{padding-right:14px}
+.hide-sm{display:none}h1{font-size:1.4rem}
+.rows thead{display:none}.rows tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;padding:12px 14px;border-bottom:1px solid var(--line)}
+.rows tbody tr:last-child{border-bottom:0}.rows td,.t-wrap .rows td:first-child,.t-wrap .rows td:last-child{display:block;padding:0;border:0;background:none!important}
+.rows .c-name{grid-area:1/1}.rows .c-role{grid-area:2/1}.rows .c-act{grid-area:1/2/3/3;align-self:center}
+.rows .c-ci,.rows .c-inv,.rows .c-st{grid-column:1/-1}.rows td:empty,.rows td.c-in{display:none!important}}
+@media print{.top,.noprint{display:none}body{background:#fff;color:#000}.panel,.card{box-shadow:none;border-color:#bbb}main{padding:0}}
 """
 
 
-def page(title, body, narrow=False):
+COPY_JS = ('<script>document.addEventListener("click",function(e){var b=e.target.closest("[data-copy]");if(!b||!navigator.clipboard)return;'
+           'navigator.clipboard.writeText(b.getAttribute("data-copy")).then(function(){var t=b.textContent;b.textContent="Copied";'
+           'b.classList.add("done");setTimeout(function(){b.textContent=t;b.classList.remove("done")},1500)})})</script>')
+
+
+def topbar(crumbs="Crew", right="", narrow=False, home=None):
+    """The bar on top of every page. home: where the brand links to (the portal); None on pages that can be opened
+    through the tunnel, which serves nothing else."""
+    mark = '<span class="logo" aria-hidden="true"></span>Obcell'
+    brand = f'<a class="brand" href="{E_(home)}">{mark}</a>' if home else f'<span class="brand">{mark}</span>'
+    return (f'<nav class="top{" narrow" if narrow else ""}"><div class="top-in">{brand}<span class="crumb">{crumbs}</span>'
+            f'<span class="top-r">{right}</span></div></nav>')
+
+
+def page(title, body, narrow=False, top=None):
+    top = topbar(narrow=narrow) if top is None else top
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
             f'<meta name="referrer" content="same-origin"><title>{E_(title)}</title><style>{CSS}</style></head>'
-            f'<body><main class="{"narrow" if narrow else ""}">{body}</main></body></html>')
+            f'<body>{top}<main class="{"narrow" if narrow else ""}">{body}</main>{COPY_JS}</body></html>')
+
+
+def card(title, body, sub="", n=None, attrs=""):
+    """A titled card. title and body are HTML; sub is plain text next to the title; n numbers it as a step."""
+    num = f'<span class="n">{n}</span>' if n else ""
+    sub = f'<span class="sub">{E_(sub)}</span>' if sub else ""
+    return f'<section class="card"{attrs}><div class="card-h">{num}<h2>{title}</h2>{sub}</div><div class="card-b">{body}</div></section>'
+
+
+def field(label, value):
+    """A value someone has to type into a device (URL, token, passphrase), with a copy button."""
+    return (f'<div class="field"><div class="field-l">{E_(label)}</div><div class="field-v"><code>{E_(value)}</code>'
+            f'<button type="button" class="sm" data-copy="{E_(value)}">Copy</button></div></div>')
+
+
+STATUS = {"active": ("live", "Live"), "activating": ("warn", "Starting"), "inactive": ("", "Not live"), "ended": ("", "Ended")}
 
 
 def status_pill(status):
-    cls = {"active": "ok", "activating": "warn", "inactive": "", "ended": ""}.get(status, "warn")
-    return f'<span class="pill {cls}">{E_(status or "?")}</span>'
+    cls, label = STATUS.get(status, ("warn", status or "unknown"))
+    return f'<span class="badge {cls}">{E_(label)}</span>'
 
 
 def expires_txt(iso):
@@ -662,7 +983,8 @@ def expires_txt(iso):
     left = t - time.time()
     if left <= 0:
         return '<span class="pill bad">invite expired</span>'
-    return f'<span class="pill {"warn" if left < 86400 else ""}">invite {int(left // 86400)} d {int(left % 86400 // 3600)} h left</span>'
+    txt = f"{int(left // 86400)} d" if left >= 86400 else f"{int(left // 3600)} h"
+    return f'<span class="pill {"warn" if left < 86400 else ""}" title="The guest page link expires; the personal page renews it">invite {txt}</span>'
 
 
 def kind_txt(p):
@@ -681,10 +1003,9 @@ QUICK_PLACEHOLDER = "Kari Nordmann, guest\nOla Hansen, camera\nPer Olsen, camera
 
 
 def quick_panel(open_):
-    return f'''<section class="panel"><details{" open" if open_ else ""}><summary class="big" style="cursor:pointer">Quick production</summary>
-<p class="muted small" style="margin:6px 0 10px">One step to a running show: creates the Open Live production and an Intercom production with these
-lines, adds everyone with their own page, and goes live. Switching and graphics stay in Open Live Studio.</p>
-<form method="post" action="quick" class="quick" onsubmit="this.querySelector('button').disabled=true;this.querySelector('button').textContent='Setting up…'">
+    return f'''<section class="card"><details{" open" if open_ else ""}><summary class="card-h disc"><h2>Quick production</h2>
+<span class="sub">Production, Intercom lines and crew in one form, then live</span></summary>
+<div class="card-b"><form method="post" action="quick" class="quick" onsubmit="this.querySelector('button').disabled=true;this.querySelector('button').textContent='Setting up…'">
 <label>Production name<input name="name" required maxlength="100" placeholder="Saturday match"></label>
 <label><span>Intercom lines <span class="hint">· comma separated{'' if IC else ' · Intercom is off'}</span></span><input name="lines" maxlength="400" value="Talkback, Production, Radio"{'' if IC else ' disabled'}></label>
 <div class="wide roster">
@@ -698,7 +1019,144 @@ lines, adds everyone with their own page, and goes live. Switching and graphics 
 <dd class="foot">Optional third field: a 2-letter map tracker ID (default: initials), e.g. <span class="mono">Ola Hansen, camera, OL</span></dd>
 </dl></div>
 <div class="wide go"><button class="primary">Create production</button>
-<label class="check"><input type="checkbox" name="golive" value="1" checked> Go live now</label></div></form></details></section>'''
+<label class="check"><input type="checkbox" name="golive" value="1" checked> Go live now</label>
+<span class="small muted">Switching and graphics stay in Open Live Studio.</span></div></form></div></details></section>'''
+
+
+MAP_FRESH = 30 * 60   # a position older than this counts as gone from the map
+FEED_UP = ("joined", "previewing", "on-air")   # Open Live guest session states with media arriving
+
+
+def ago(ts):
+    left = int(time.time() - ts)
+    return "just now" if left < 60 else f"{left // 60} min ago" if left < 3600 else f"{left // 3600} h ago" if left < 86400 else f"{left // 86400} d ago"
+
+
+def checkin(prod, people, ic_id):
+    """Who has turned up, by person id: a list of (check, state, detail), state "ok", "warn" or "" (not yet). Only the
+    checks that apply to the person: their page, their feed (browser and phone cameras, guests), Intercom (camera
+    operators and staff) and the map (OwnTracks). SRT and encoder feeds can't be told from here: Studio shows them."""
+    feeds, voices, fixes = {}, set(), {}
+    if prod.get("status") == "active" and any(p["ingest"] == "whip" for p in people):
+        try:
+            feeds = {s.get("inviteId"): s.get("state") for s in api(OL, "GET", f"/productions/{urllib.parse.quote(prod['_id'])}/guests") or []
+                     if isinstance(s, dict) and s.get("state") != "left"}
+        except ApiError:
+            pass
+    if IC and ic_id and any(p["role"] in ("camera", "staff") for p in people):
+        voices = {" ".join(str(u.get("name", "")).lower().split()) for l in (ic_production(ic_id) or {}).get("lines", [])
+                  for u in l.get("participants", []) if u.get("isActive", True)}
+    if OT_API and people:
+        try:
+            fixes = {x.get("username"): x.get("tst") for x in api(OT_API, "GET", "/last", timeout=3) or [] if isinstance(x, dict)}
+        except ApiError:
+            pass
+    out = {}
+    for p in people:
+        checks = [("page", "ok", f"opened their page {ago(p['seen'])}") if p["seen"] else ("page", "", "has not opened their page yet")]
+        if p["ingest"] == "whip":
+            st = feeds.get(p["invite_id"])   # Open Live: joined = arriving; previewing / on-air = cut to preview / program
+            checks.append(("feed", "ok", {"on-air": "on air", "previewing": "arriving, in preview"}.get(st, "arriving")) if st in FEED_UP else
+                          ("feed", "warn", f"feed problem ({st})") if st else
+                          ("feed", "", "no feed" + ("" if prod.get("status") == "active" else ": the production is not live")))
+        if IC and ic_id and p["role"] in ("camera", "staff"):
+            n = " ".join(p["name"].lower().split())
+            on = n in voices or f"{n} - remote" in voices
+            checks.append(("intercom", "ok" if on else "", "on an Intercom line" if on else "not on Intercom"))
+        if OT_API:
+            tst = fixes.get(ot_user(p))
+            checks.append(("map", "ok", f"position {ago(tst)}") if tst and time.time() - tst < MAP_FRESH else
+                          ("map", "warn", f"last position {ago(tst)}") if tst else ("map", "", "not on the map yet"))
+        out[p["id"]] = checks
+    return out
+
+
+def checkin_cell(checks):
+    return '<div class="ci">' + "".join(f'<span class="pill dot {st}" title="{E_(detail)}">{E_(name)}</span>' for name, st, detail in checks) + '</div>'
+
+
+def checkin_summary(people, ci):
+    done = sum(1 for p in people if all(st == "ok" for _, st, _ in ci.get(p["id"], [])))
+    if not people:
+        return ""
+    return (f'<span class="pill dot {"ok" if done == len(people) else "warn"}" title="Everyone with every check green">'
+            f'{done}/{len(people)} checked in</span>')
+
+
+def sender_cell(srow, status, live, feed_on):
+    if not srow["enabled"]:
+        return '<span class="pill">off</span>'
+    if not live:
+        return '<span class="pill" title="Starts when the production is live">waiting for go-live</span>'
+    if status is None:
+        return '<span class="pill bad">senders service not answering</span>'
+    st = status.get(str(srow["id"]))
+    if not st:
+        return '<span class="pill warn">starting</span>'
+    if st["state"] == "sending":
+        rate = f' · {st["kbps"]} kb/s' if st.get("kbps") else ""
+        return f'<span class="pill ok">sending{rate}</span>'
+    err = st.get("error") or ""
+    if not feed_on:
+        err = "the program feed is not in the running flow yet: Stop, then Go live"
+    return (f'<span class="pill {"warn" if st["state"] == "connecting" else "bad"}">{E_(st["state"])}</span>'
+            + (f' <span class="small muted">{E_(err)}</span>' if err and st["state"] != "connecting" else ""))
+
+
+def signal_summary(rows, status, live):
+    on = [r for r in rows if r["enabled"]]
+    sending = [r for r in on if live and status and (status.get(str(r["id"])) or {}).get("state") == "sending"]
+    if not rows:
+        return '<span class="pill">no senders</span>'
+    return (f'<span class="pill {"ok" if on and len(sending) == len(on) else "warn" if on and live else ""}">'
+            f'{len(sending)}/{len(on)} sending</span>' if on else '<span class="pill">all off</span>')
+
+
+def signal_panel(prod, prow, rows, status):
+    pid, live = prod["_id"], prod.get("status") == "active"
+    feed_on = bool(prow) and live and udp_listening(prow["port"])
+    if not prow:
+        feed = '<span class="pill">starts at go-live</span>' if not live else \
+               '<span class="pill warn dot">not set up</span> <span class="small muted">Stop, then Go live, to add the program feed</span>'
+    elif feed_on:
+        feed = f'<span class="pill ok dot">on air · SRT :{prow["port"]}</span>'
+    elif live:
+        feed = '<span class="pill warn dot">not in the running flow</span> <span class="small muted">Stop, then Go live, once</span>'
+    else:
+        feed = '<span class="pill">starts at go-live</span>'
+    pull = "" if not prow else (
+        '<details><summary class="small disc">Pull the program feed over SRT (LAN and tailnet)</summary><div class="stack" style="margin-top:10px">'
+        + "".join(field(f"SRT · {h}", u) for h, u in zip(C["srt_hosts"], program_urls(prow)))
+        + '<p class="small muted">VLC, ffplay, OBS (Media Source), vMix: SRT caller, 200 ms latency. H.264 1280×720 and AAC. '
+        'Several receivers can pull at once.</p></div></details>')
+    trs = []
+    for r in rows:
+        toggle = (f'<form class="inline" method="post" action="sender_on"><input type="hidden" name="id" value="{r["id"]}">'
+                  + ('<input type="hidden" name="on" value="0"><button class="sm">Stop</button>' if r["enabled"] else
+                     '<input type="hidden" name="on" value="1"><button class="sm primary">Start</button>') + '</form>')
+        trs.append(f'<tr><td class="c-name name">{E_(r["name"])}</td><td class="c-role muted small">{E_(SENDER_KINDS.get(r["kind"], r["kind"]))} · {E_(r["hint"])}</td>'
+                   f'<td class="c-st" data-cell="x{r["id"]}">{sender_cell(r, status, live, feed_on)}</td><td class="c-act actions">{toggle} '
+                   f'<form class="inline" method="post" action="sender_delete" onsubmit="{js_confirm("Remove the sender " + r["name"] + "? It stops now, and its key is forgotten.")}">'
+                   f'<input type="hidden" name="id" value="{r["id"]}"><button class="sm ghost danger">Remove</button></form></td></tr>')
+    table = f'<div class="t-wrap"><table class="rows"><tbody>{"".join(trs)}</tbody></table></div>' if trs else ""
+    return f'''<details class="out"{" open" if rows or live else ""}><summary class="sec-h disc"><h3>Signal out</h3><span data-cell="o{E_(pid)}">{signal_summary(rows, status, live)}</span></summary>
+<div class="out-b"><div class="feedline"><span class="lbl">Program feed</span>{feed}</div>{pull}{table}
+<form class="add" method="post" action="sender_add" autocomplete="off"><input type="hidden" name="production" value="{E_(pid)}">
+<label>Send to<select name="kind" onchange="var f=this.form,k=this.value;f.url.parentNode.hidden=k==='youtube';f.passphrase.parentNode.hidden=k!=='srt';f.key.parentNode.hidden=k==='srt';f.url.placeholder=k==='srt'?'srt://receiver:9000':'rtmps://live.example.com/app'">
+<option value="youtube">YouTube</option><option value="rtmp">RTMP(S) server</option><option value="srt">SRT receiver (push)</option></select></label>
+<label>Name<input name="name" maxlength="60" size="12" placeholder="YouTube"></label>
+<label hidden>Server URL<input name="url" maxlength="600" size="26" placeholder="rtmps://live.example.com/app"></label>
+<label>Stream key<input name="key" type="password" maxlength="512" size="18" placeholder="xxxx-xxxx-xxxx-xxxx"></label>
+<label hidden>Passphrase<input name="passphrase" type="password" maxlength="79" size="12" placeholder="optional"></label>
+<label class="check"><input type="checkbox" name="start" value="1" checked> Start now</label>
+<button class="primary">Add sender</button></form>
+<p class="small muted">Each sender pushes a copy of the program (no re-encode) and retries by itself; one that fails never touches the show
+or the other senders. Start and stop them any time, also while live. Keys are kept on the Obcell and not shown again.</p></div></details>'''
+
+
+def share_links(host, people):
+    base = public_host() or host
+    return "\n".join(f'{p["name"]} ({kind_txt(p)}): https://{base}/crew/p/{p["token"]}' for p in people)
 
 
 def admin_page(handler, error="", notes=""):
@@ -708,10 +1166,21 @@ def admin_page(handler, error="", notes=""):
         people = con.execute("SELECT * FROM people ORDER BY production_id, role DESC, name").fetchall()
         links = {r[0]: r[1] for r in con.execute("SELECT production_id, intercom_id FROM links")}
         owned = {r[0]: r[1] for r in con.execute("SELECT production_id, owned FROM links")}
+        prog = {r["production_id"]: r for r in con.execute("SELECT * FROM program_out")}
+        sends = con.execute("SELECT * FROM senders ORDER BY id").fetchall()
     icps = ic_productions()
-    out = [f'<header><div class="small"><a href="/">← Portal</a></div><h1>Crew</h1>'
-           f'<p class="muted" style="margin:4px 0 0">Start a production and add the people working on it: guests, camera operators '
-           f'and production staff. Each gets a personal page with their links: send them the link or let them scan its QR code.</p></header>']
+    sstatus = sender_status() if sends else {}
+    right, quick_note = "", ""
+    if TUNNEL:
+        ph = public_host()
+        right = (f'<span class="pill ok dot" title="Personal pages and links work from any network">Public<span class="hide-sm"> · {E_(ph)}</span></span>' if ph else
+                 '<span class="pill bad dot" title="Links work on the LAN and tailnet only">Tunnel down</span>')
+        if ph and TUNNEL["mode"] == "quick":
+            quick_note = ('<p class="small muted" style="margin-top:6px">Quick tunnel: the public name changes when it restarts, '
+                          'and links sent before then stop working.</p>')
+    right += '<a class="btn sm ghost" href="/">Portal</a>'
+    out = [f'<div class="page-h"><div><h1>Productions</h1><p class="lead">Start a show, enrol the crew and get the signal out. '
+           f'Everyone gets a personal page with their links: send it, or let them scan its QR code.</p>{quick_note}</div></div>']
     if error:
         out.append(f'<div class="err">{E_(error)}</div>')
     if notes:
@@ -719,11 +1188,6 @@ def admin_page(handler, error="", notes=""):
     if prods is None:
         out.append('<div class="err">Open Live is not reachable (127.0.0.1:3000).</div>')
         prods = []
-    if TUNNEL:
-        ph = public_host()
-        out.append(f'<div class="small muted">Cloudflare Tunnel: ' + (f'personal pages and links work from any network at <span class="mono">https://{E_(ph)}</span>'
-                   + (' (quick tunnel: the name changes when it restarts; links sent before then stop working)' if TUNNEL["mode"] == "quick" else '')
-                   if ph else '<span class="pill bad">down</span> links work on the LAN and tailnet only') + '</div>')
     out.append(quick_panel(not prods))
     known = {p["_id"] for p in prods}
     for prod in prods:
@@ -733,53 +1197,93 @@ def admin_page(handler, error="", notes=""):
         opts = "".join(f'<option value="{E_(str(i.get("productionId")))}"{" selected" if str(i.get("productionId")) == str(ic_id) else ""}>'
                        f'{E_(i.get("name", "?"))}</option>' for i in icps)
         rows = []
+        ci = checkin(prod, crew, ic_id)
         for p in crew:
-            kind = kind_txt(p)
             link = f'https://{public_host() or host}/crew/p/{p["token"]}'
             rows.append(
-                f'<tr><td><b>{E_(p["name"])}</b> <span class="muted small">({E_(p["tid"])})</span></td><td>{E_(kind)}</td>'
-                f'<td class="mono hide-sm">{E_(p["mixer_input"] or "")}</td>'
-                f'<td>{expires_txt(p["invite_expires"]) if p["invite_id"] else ""}</td>'
-                f'<td style="white-space:nowrap"><a class="btn" href="person/{p["id"]}">Page &amp; QR</a> '
-                f'<a class="btn hide-sm" href="{E_(link)}" target="_blank" rel="noopener">Open</a> '
+                f'<tr><td class="c-name" style="white-space:nowrap"><span class="name">{E_(p["name"])}</span><span class="tid">{E_(p["tid"])}</span></td>'
+                f'<td class="c-role muted">{E_(kind_txt(p))}</td>'
+                f'<td class="c-in mono muted hide-sm" style="white-space:nowrap">{E_((p["mixer_input"] or "").replace("video_in_", "in "))}</td>'
+                f'<td class="c-ci" data-cell="p{p["id"]}">{checkin_cell(ci.get(p["id"], []))}</td>'
+                f'<td class="c-inv">{expires_txt(p["invite_expires"]) if p["invite_id"] else ""}</td>'
+                f'<td class="c-act actions"><a class="btn sm" href="person/{p["id"]}">Page &amp; QR</a> '
+                f'<a class="btn sm ghost hide-sm" href="{E_(link)}" target="_blank" rel="noopener" title="Open their page">Open ↗</a> '
                 f'<form class="inline" method="post" action="delete" onsubmit="{js_confirm("Remove " + p["name"] + "? Their links stop working.")}">'
-                f'<input type="hidden" name="id" value="{p["id"]}"><button class="danger">Remove</button></form></td></tr>')
-        table = (f'<table><tr><th>Name</th><th>Role</th><th class="hide-sm">Input</th><th></th><th></th></tr>{"".join(rows)}</table>'
-                 if rows else '<p class="muted small" style="margin:0">Nobody added yet.</p>')
-        ic_form = "" if not IC else (
-            f'<form class="inline" method="post" action="link" style="margin-left:auto"><input type="hidden" name="production" value="{E_(pid)}">'
-            f'<label class="small muted">Intercom <select name="intercom" onchange="this.form.submit()"><option value="">— none —</option>{opts}</select></label></form>')
-        st = prod.get("status")
-        live_btn = (f'<form class="inline" method="post" action="live"><input type="hidden" name="production" value="{E_(pid)}">'
-                    + (f'<input type="hidden" name="on" value="0"><button onclick="{js_confirm("Stop the production? Feeds and guests drop off.")}">Stop</button>'
-                       if st in ("active", "activating") else '<input type="hidden" name="on" value="1"><button class="primary">Go live</button>')
-                    + '</form>')
-        end_txt = (f'End {prod.get("name", "")}? Everyone is removed, their links stop working, and the production is deleted '
-                   f'from Open Live{" and Intercom" if links.get(pid) and owned.get(pid) else ""}.')
-        end_btn = (f'<form class="inline" method="post" action="end" onsubmit="{js_confirm(end_txt)}">'
-                   f'<input type="hidden" name="production" value="{E_(pid)}"><button class="danger">End</button></form>')
-        studio = f'<a class="btn hide-sm" href="https://{E_(host if host in C["openlive_names"] else C["openlive_host"])}:{C["openlive_port"]}/" target="_blank" rel="noopener">Studio</a>'
-        out.append(f'''<section class="panel"><div class="bar">
-<span class="big">{E_(prod.get("name", pid))}</span>{status_pill(st)}
-{ic_form}<span class="end">{live_btn}{studio}{end_btn}</span></div>
-{table}
+                f'<input type="hidden" name="id" value="{p["id"]}"><button class="sm ghost danger">Remove</button></form></td></tr>')
+        table = (f'<div class="t-wrap"><table class="rows"><thead><tr><th>Name</th><th>Role</th><th class="hide-sm">Input</th><th>Check-in</th><th></th><th></th>'
+                 f'</tr></thead><tbody>{"".join(rows)}</tbody></table></div>' if rows else
+                 '<p class="muted small">Nobody on this production yet.</p>')
+        share = "" if not crew else (
+            f'<button type="button" class="sm" data-copy="{E_(share_links(host, crew))}" title="One line per person, for a group chat">Copy all links</button>'
+            f'<a class="btn sm" href="sheet/{E_(urllib.parse.quote(pid))}" target="_blank" rel="noopener" '
+            f'title="Every code on one page, to show on a screen or print">QR sheet</a>')
+        add_form = f'''<details class="addp"{" open" if not crew else ""}><summary class="btn sm">+ Add person</summary>
 <form class="add" method="post" action="add"><input type="hidden" name="production" value="{E_(pid)}">
 <label>Name<input name="name" required maxlength="80" placeholder="Kari Nordmann"></label>
 <label>Role<select name="role" onchange="this.form.ingest.disabled=this.value!=='camera';this.form.position.disabled=this.value!=='staff'"><option value="guest">Guest</option><option value="camera">Camera operator</option><option value="staff">Production staff</option></select></label>
 <label>Feed<select name="ingest" disabled><option value="srt">SRT (encoder)</option><option value="whip">Browser / phone</option><option value="whipenc">WHIP encoder (OBS, Larix)</option></select></label>
 <label>Position<input name="position" maxlength="40" size="10" placeholder="Director" disabled></label>
 <label>Tracker ID<input name="tid" maxlength="2" size="3" placeholder="auto"></label>
-<button class="primary">Add</button></form></section>''')
+<button class="primary">Add</button></form></details>'''
+        ic_form = "" if not IC else (
+            f'<form class="inline" method="post" action="link" style="margin-left:auto"><input type="hidden" name="production" value="{E_(pid)}">'
+            f'<label class="small muted">Intercom <select name="intercom" onchange="this.form.submit()"><option value="">— none —</option>{opts}</select></label></form>')
+        st = prod.get("status")
+        live_btn = (f'<form class="inline" method="post" action="live"><input type="hidden" name="production" value="{E_(pid)}">'
+                    + (f'<input type="hidden" name="on" value="0"><button onclick="{js_confirm("Stop the production? Feeds and guests drop off.")}">Stop</button>'
+                       if st in ("active", "activating") else '<input type="hidden" name="on" value="1"><button class="golive">Go live</button>')
+                    + '</form>')
+        end_txt = (f'End {prod.get("name", "")}? Everyone is removed, their links stop working, and the production is deleted '
+                   f'from Open Live{" and Intercom" if links.get(pid) and owned.get(pid) else ""}.')
+        end_btn = (f'<form class="inline" method="post" action="end" onsubmit="{js_confirm(end_txt)}">'
+                   f'<input type="hidden" name="production" value="{E_(pid)}"><button class="danger">End</button></form>')
+        studio = f'<a class="btn hide-sm" href="https://{E_(host if host in C["openlive_names"] else C["openlive_host"])}:{C["openlive_port"]}/" target="_blank" rel="noopener">Studio ↗</a>'
+        out.append(f'''<section class="card"><div class="card-h"><h2>{E_(prod.get("name", pid))}</h2>{status_pill(st)}
+<span data-cell="c{E_(pid)}">{checkin_summary(crew, ci)}</span><span class="grow"></span><div class="row">{live_btn}{studio}{end_btn}</div></div>
+<div class="card-b"><div class="sec-h"><h3>People</h3><span class="small muted">{len(crew) or ""}</span>{ic_form}</div>{table}
+<div class="toolbar">{add_form}<div class="row">{share}</div></div></div>
+<div class="card-s">{signal_panel(prod, prog.get(pid), [r for r in sends if r["production_id"] == pid], sstatus)}</div></section>''')
     orphans = [p for p in people if p["production_id"] not in known]
     if orphans and prods is not None:
-        out.append('<section class="panel"><h2>People whose production is gone</h2><table>' + "".join(
-            f'<tr><td>{E_(p["name"])}</td><td><form class="inline" method="post" action="delete"><input type="hidden" name="id" value="{p["id"]}">'
-            f'<button class="danger">Remove</button></form></td></tr>' for p in orphans) + '</table></section>')
+        out.append(card("People whose production is gone", '<div class="t-wrap"><table><tbody>' + "".join(
+            f'<tr><td class="name">{E_(p["name"])}</td><td class="actions"><form class="inline" method="post" action="delete">'
+            f'<input type="hidden" name="id" value="{p["id"]}"><button class="sm danger">Remove</button></form></td></tr>' for p in orphans)
+            + '</tbody></table></div>'))
     if any(p.get("status") == "activating" for p in prods):   # follow the activation without a manual reload
         out.append('<script>setTimeout(function(){location.reload()},3000)</script>')
-    out.append('<p class="muted small">SRT feeds listen only while the production is active. Personal pages and invites work on the '
-               'Obcell\'s LAN and tailnet; phones need the Obcell root CA (see the runbook) to open them without a warning.</p>')
-    return page("Crew", "".join(out))
+    elif prods:   # check-ins and senders change on their own: refresh just those cells
+        out.append(CELLS_JS)
+    out.append('<p class="pfoot">SRT feeds listen only while the production is live. Personal pages and invites work on the '
+               'Obcell\'s LAN and tailnet (and from anywhere through the tunnel); on the LAN, phones need the Obcell root CA '
+               '(see the runbook) to open them without a warning.</p>')
+    return page("Crew", "".join(out), top=topbar("Crew", right, home="/"))
+
+
+CELLS_JS = """<script>setInterval(function(){if(document.hidden)return;fetch("api/cells").then(function(r){return r.ok?r.json():null})
+.then(function(d){if(!d)return;for(var k in d.cells){var e=document.querySelector('[data-cell="'+k+'"]');if(e&&e.innerHTML!==d.cells[k])e.innerHTML=d.cells[k]}})
+.catch(function(){})},5000)</script>"""
+
+
+def cells():
+    """The parts of the dashboard that change by themselves (check-ins, senders), as HTML by data-cell key."""
+    prods = ol_productions() or []
+    with db() as con:
+        people = con.execute("SELECT * FROM people").fetchall()
+        prog = {r["production_id"]: r for r in con.execute("SELECT * FROM program_out")}
+        sends = con.execute("SELECT * FROM senders").fetchall()
+    sstatus = sender_status() if sends else {}
+    out = {}
+    for prod in prods:
+        pid, live = prod["_id"], prod.get("status") == "active"
+        crew = [p for p in people if p["production_id"] == pid]
+        ci = checkin(prod, crew, intercom_for(pid, prod))
+        out[f"c{pid}"] = checkin_summary(crew, ci)
+        out.update({f"p{p['id']}": checkin_cell(ci.get(p["id"], [])) for p in crew})
+        rows = [r for r in sends if r["production_id"] == pid]
+        feed_on = pid in prog and live and udp_listening(prog[pid]["port"])
+        out[f"o{pid}"] = signal_summary(rows, sstatus, live)
+        out.update({f"x{r['id']}": sender_cell(r, sstatus, live, feed_on) for r in rows})
+    return {"cells": out}
 
 
 TALK_JS = r"""
@@ -834,102 +1338,141 @@ TALK_JS = r"""
 
 def talk_panel(p, icp, lines):
     btns = "".join(f'<button type="button" data-line="{E_(str(l.get("id")))}">{E_(l.get("name", "line"))}</button>' for l in lines)
-    return (f'<section class="panel step" id="talk"><h2>Talkback · {E_(icp.get("name", ""))}</h2>'
-            f'<p style="margin:0">Pick a line to hear it, then tap the big button to talk. Use headphones. You show up as '
+    return (f'<p>Pick a line to hear it, then tap the big button to talk. Use headphones. You show up as '
             f'<b>{E_(p["name"])} - remote</b>.</p><div class="talk-lines">{btns}</div>'
             f'<button type="button" id="talk-mic" disabled>Mic off</button>'
             f'<div id="talk-status" class="small muted">Not connected.</div><audio id="talk-audio" autoplay playsinline></audio>'
-            f'<script>{TALK_JS}</script></section>')
+            f'<script>{TALK_JS}</script>')
 
 
 def person_sections(host, p, prod, admin=False, public=False):
-    s = []
+    """The cards on a person's page (and on the producer's view of it). On their own page they are numbered steps."""
+    items = []   # (title HTML, subtitle text, body HTML, section attributes)
     pstatus = (prod or {}).get("status")
-    live_note = "" if pstatus == "active" else '<p class="small muted" style="margin:0">The production is not live yet; this starts working when it is.</p>'
+    live_note = "" if pstatus == "active" else '<p class="small muted">The production is not live yet; this starts working when it is.</p>'
     if p["ingest"] == "whipenc":
         ready = pstatus == "active" and not admin and encoder_ready(p)
-        rows = "".join(f'<tr><th>{E_(lbl)}</th><td class="mono">{E_(u)}</td></tr>' for lbl, u in encoder_urls(p))
-        s.append(f'''<section class="panel step"><h2>Your camera feed · WHIP encoder</h2>
-<p style="margin:0">In OBS (Settings → Stream → Service <b>WHIP</b>) or Larix (Connections → WHIP), use:</p>
-<table>{rows}<tr><th>Bearer token</th><td class="mono">{E_(p["invite_token"] or "")}</td></tr>
-<tr><th>Video</th><td>H.264 (baseline/main), Opus audio; keyframe every 1–2 s</td></tr></table>
-<div class="small">{expires_txt(p["invite_expires"])}{' · <span class="pill ok">ready: start streaming</span>' if ready else ''}</div>
-{live_note if pstatus != "active" else ('' if ready or admin else '<p class="small muted" style="margin:0">Not ready yet: reload this page in a moment.</p>')}
-<p class="small muted" style="margin:0">Open this page once after the production goes live: that gets your slot ready.
-If the production was stopped and started again, the Bearer token is new: copy it into the encoder again.</p></section>''')
+        fields = "".join(field(f"WHIP URL · {lbl}", u) for lbl, u in encoder_urls(p)) + field("Bearer token", p["invite_token"] or "")
+        hint = live_note if pstatus != "active" else ("" if ready or admin else '<p class="small muted">Not ready yet: reload this page in a moment.</p>')
+        items.append(("Camera feed", "WHIP encoder", (
+            f'<p>In OBS (Settings → Stream → Service <b>WHIP</b>) or Larix (Connections → WHIP), use:</p>{fields}'
+            '<dl class="kv"><dt>Video</dt><dd>H.264 (baseline/main), Opus audio, keyframe every 1–2 s</dd></dl>'
+            f'<div class="row">{expires_txt(p["invite_expires"])}'
+            f'{READY_PILL if ready else ""}</div>{hint}'
+            '<p class="small muted">Open this page once after the production goes live: that gets your slot ready. If the production '
+            'was stopped and started again, the Bearer token is new: copy it into the encoder again.</p>'), ""))
     if p["ingest"] == "whip":
         gu = guest_url(host, p, public)
-        what = "Join the production" if p["role"] == "guest" else "Send your camera from this phone or browser"
-        s.append(f'<section class="panel step"><h2>{"Join as guest" if p["role"] == "guest" else "Your camera feed"}</h2>'
-                 f'<p style="margin:0">{what}. Allow camera and microphone when asked.</p>'
-                 f'<div><a class="btn primary" href="{E_(gu)}" rel="noopener">Open the {"guest" if p["role"] == "guest" else "camera"} page</a></div>'
-                 f'<div class="small">{expires_txt(p["invite_expires"])}</div>{live_note}</section>' if gu else
-                 '<section class="panel"><p>The invite is missing; ask the producer to renew it.</p></section>')
+        guest = p["role"] == "guest"
+        if gu:
+            items.append(("Join as guest" if guest else "Camera feed", "" if guest else "phone or browser", (
+                f'<p>{"Join the production" if guest else "Send your camera from this phone or browser"}. Allow camera and microphone when asked.</p>'
+                f'<div class="row"><a class="btn primary lg" href="{E_(gu)}" rel="noopener">Open the {"guest" if guest else "camera"} page</a>'
+                f'{expires_txt(p["invite_expires"])}</div>{live_note}'), ""))
+        else:
+            items.append(("Join as guest" if guest else "Camera feed", "", '<p>The invite is missing; ask the producer to renew it.</p>', ""))
     if p["srt_port"]:
-        lines = "".join(f'<div style="margin:6px 0"><div class="small muted">{E_(h)}</div><div class="mono">{E_(u)}</div></div>' for h, u in srt_urls(p))
-        s.append(f'''<section class="panel step"><h2>Your camera feed · SRT</h2>
-<p style="margin:0">Send to this address from your encoder (OBS, Larix, hardware encoder) in <b>caller</b> mode:</p>
-<table><tr><th>Host</th><td class="mono">{E_(C["srt_hosts"][0])}</td></tr><tr><th>Port</th><td class="mono">{p["srt_port"]}</td></tr>
-<tr><th>Passphrase</th><td class="mono">{E_(p["srt_passphrase"])}</td></tr><tr><th>Encryption</th><td>AES-128 (key length 16)</td></tr>
-<tr><th>Latency</th><td>200 ms (raise on bad links)</td></tr><tr><th>Video</th><td>H.264, AAC audio, MPEG-TS</td></tr></table>
-<details><summary class="small">Full URLs (LAN and tailnet)</summary>{lines}</details>{live_note}
-{'<p class="small muted" style="margin:0">SRT only reaches the Obcell on its own network or the tailnet. Elsewhere, ask for a WHIP encoder or phone camera slot.</p>' if public else ''}</section>''')
+        urls = "".join(field(f"Full URL · {h}", u) for h, u in srt_urls(p))
+        items.append(("Camera feed", "SRT", (
+            '<p>Send to this address from your encoder (OBS, Larix, hardware encoder) in <b>caller</b> mode:</p>'
+            f'<div class="fields2">{field("Host", C["srt_hosts"][0])}{field("Port", str(p["srt_port"]))}</div>{field("Passphrase", p["srt_passphrase"])}'
+            '<dl class="kv"><dt>Encryption</dt><dd>AES-128 (key length 16)</dd><dt>Latency</dt><dd>200 ms (raise on bad links)</dd>'
+            '<dt>Video</dt><dd>H.264, AAC audio, MPEG-TS</dd></dl>'
+            f'<details><summary class="small disc">Full URLs (LAN and tailnet)</summary><div class="stack" style="margin-top:10px">{urls}</div></details>{live_note}'
+            + ('<p class="small muted">SRT only reaches the Obcell on its own network or the tailnet. Elsewhere, ask for a WHIP encoder '
+               'or phone camera slot.</p>' if public else "")), ""))
     if p["role"] == "staff" and not public:
         h = host if host in C["openlive_names"] else C["openlive_host"]
-        s.append(f'<section class="panel step"><h2>Open Live Studio</h2><p style="margin:0">Switching, graphics and the program '
-                 f'monitor. Needs the operator login.</p><div><a class="btn" href="https://{E_(h)}:{C["openlive_port"]}/" rel="noopener">Open Studio</a></div></section>')
+        items.append(("Open Live Studio", "switching and graphics", (
+            '<p>Switching, graphics and the program monitor. Needs the operator login.</p>'
+            f'<div><a class="btn" href="https://{E_(h)}:{C["openlive_port"]}/" rel="noopener">Open Studio ↗</a></div>'), ""))
     if p["role"] in ("camera", "staff") and IC and public:
         icp, lines = talk_lines(p)
         if icp and lines and TALK:
-            s.append(talk_panel(p, icp, lines))
+            items.append(("Talkback", icp.get("name", ""), talk_panel(p, icp, lines), ' id="talk"'))
         elif icp and lines:
-            s.append('<section class="panel"><h2>Intercom</h2><p class="muted" style="margin:0">Intercom works on the Obcell\'s own network '
-                     'and the tailnet only.</p></section>')
+            items.append(("Intercom", "", '<p class="muted">Intercom works on the Obcell\'s own network and the tailnet only.</p>', ""))
         else:
-            s.append('<section class="panel"><h2>Intercom</h2><p class="muted" style="margin:0">No Intercom production is linked yet.</p></section>')
+            items.append(("Intercom", "", '<p class="muted">No Intercom production is linked yet.</p>', ""))
     elif p["role"] in ("camera", "staff") and IC:
         ic_id = intercom_for(p["production_id"], prod)
         icp = ic_production(ic_id) if ic_id else None
         if icp and icp.get("lines"):
             base = f'https://{host}:{C["intercom_port"]}/calls?guest=1&lines='
             ref = lambda l: f'{icp["productionId"]}:{l.get("id")}'
-            all_lines = f'<a class="btn primary" href="{E_(base + ",".join(ref(l) for l in icp["lines"]))}" rel="noopener">All lines</a> '
-            btns = "".join(f'<a class="btn" href="{E_(base + ref(l))}" rel="noopener">{E_(l.get("name", "line"))}</a> ' for l in icp["lines"])
-            s.append(f'<section class="panel step"><h2>Intercom · {E_(icp.get("name", ""))}</h2>'
-                     f'<p style="margin:0">Join the lines to talk to the team. Enter <b>{E_(p["name"])}</b> as your name the first time.</p>'
-                     f'<div>{all_lines if len(icp["lines"]) > 1 else ""}{btns}</div></section>')
+            all_lines = f'<a class="btn primary" href="{E_(base + ",".join(ref(l) for l in icp["lines"]))}" rel="noopener">All lines</a>'
+            btns = "".join(f'<a class="btn" href="{E_(base + ref(l))}" rel="noopener">{E_(l.get("name", "line"))}</a>' for l in icp["lines"])
+            items.append(("Intercom", icp.get("name", ""), (
+                f'<p>Join the lines to talk to the team. Enter <b>{E_(p["name"])}</b> as your name the first time.</p>'
+                f'<div class="row">{all_lines if len(icp["lines"]) > 1 else ""}{btns}</div>'), ""))
         else:
-            s.append('<section class="panel"><h2>Intercom</h2><p class="muted" style="margin:0">No Intercom production is linked yet.</p></section>')
-    if not C.get("owntracks_url"):
-        return "".join(s)
-    ot = owntracks_uri(p, host if public else None)
-    s.append(f'''<section class="panel step"><h2>Location · OwnTracks</h2>
-<p style="margin:0">Install <b>OwnTracks</b> (App Store / Google Play), then {"tap the button on this phone" if not admin else "scan this code with the phone's camera"}.
-It sets you up as <b>{E_(p["name"])}</b> ({E_(p["tid"])}) on the production map.</p>
-<div class="grid2"><div><a class="btn primary" href="{E_(ot)}">Set up OwnTracks</a></div><div class="qr sm" role="img" aria-label="OwnTracks setup QR code">{qr_svg(ot)}</div></div></section>''')
-    return "".join(s)
+            items.append(("Intercom", "", '<p class="muted">No Intercom production is linked yet.</p>', ""))
+    if C.get("owntracks_url"):
+        ot = owntracks_uri(p, host if public else None)
+        qr = f'<div class="qr qsm" role="img" aria-label="OwnTracks setup QR code">{qr_svg(ot)}</div>'
+        who = f'<b>{E_(p["name"])}</b> ({E_(p["tid"])})'
+        if admin:
+            body = (f'<p>Install <b>OwnTracks</b> (App Store / Google Play), then scan this code with the phone’s camera. It puts '
+                    f'{who} on the production map.</p>{qr}')
+        else:
+            body = (f'<p>Install <b>OwnTracks</b> (App Store / Google Play), then tap the button on this phone. It puts you on the '
+                    f'production map as {who}.</p><div><a class="btn primary lg" href="{E_(ot)}">Set up OwnTracks</a></div>'
+                    f'<details><summary class="small disc">On another device? Scan this code with the phone instead</summary>'
+                    f'<div style="margin-top:10px">{qr}</div></details>')
+        items.append(("Location", "OwnTracks", body, ""))
+    return "".join(card(E_(t), b, sub, n=None if admin else i + 1, attrs=a) for i, (t, sub, b, a) in enumerate(items))
+
+
+READY_PILL = '<span class="pill ok dot">ready: start streaming</span>'
 
 
 def personal_page(handler, token):
     with db() as con:
         p = con.execute("SELECT * FROM people WHERE token=?", (token,)).fetchone()
     if not p:
-        return 404, page("Not found", '<div class="panel"><h1>Link not valid</h1><p class="muted">This link was removed or mistyped. Ask the producer for a new one.</p></div>', True)
+        return 404, page("Not found", '<div class="panel empty"><h1>Link not valid</h1><p class="muted">This link was removed or '
+                         'mistyped. Ask the producer for a new one.</p></div>', True)
     host, public = host_of(handler), is_public(handler)
+    with db() as con:   # the producer's check-in board shows who has opened their page
+        con.execute("UPDATE people SET seen=? WHERE id=?", (int(time.time()), p["id"]))
     if p["ingest"] in WHIP_INGESTS and ensure_invites(p["production_id"], only=p["id"]):
         p = person_by_token(token)
     prod = ol_production(p["production_id"])
-    head = (f'<header><div class="small muted">{E_((prod or {}).get("name", "Production"))} {status_pill((prod or {}).get("status"))}</div>'
-            f'<h1>Hi {E_(p["name"])}</h1><p class="muted" style="margin:4px 0 0">You are '
-            f'{E_(role_txt(p))} on this production. Keep this page: everything you need is here.</p></header>')
+    head = (f'<header class="hero"><div class="eyebrow">{E_((prod or {}).get("name", "Production"))} {status_pill((prod or {}).get("status"))}</div>'
+            f'<h1>Hi {E_(p["name"])}</h1><p class="lead">You are {E_(role_txt(p))} on this production. Keep this page: everything '
+            f'you need is here, step by step.</p></header>')
     return 200, page(f'{p["name"]} · crew', head + person_sections(host, p, prod, public=public), True)
+
+
+def sheet_page(handler, pid):
+    """Every personal link of a production as a QR code: show it on a screen or print it, and the crew scan their own."""
+    prod = ol_production(pid)
+    if not prod:
+        return 404, page("Not found", '<div class="panel empty"><h1>Production not found</h1></div>', True)
+    base = public_host() or host_of(handler)
+    with db() as con:
+        people = con.execute("SELECT * FROM people WHERE production_id=? ORDER BY role DESC, name", (pid,)).fetchall()
+
+    def one(p):
+        url = f"https://{base}/crew/p/{p['token']}"
+        return (f'<div class="panel"><h2>{E_(p["name"])}</h2><div class="small muted">{E_(kind_txt(p))}</div>'
+                f'<div class="qr" role="img" aria-label="QR code for {E_(p["name"])}">{qr_svg(url)}</div>'
+                '<div class="small muted">Scan with the phone camera</div></div>')
+    where = ("They open from any network" + (". The quick tunnel's name changes when it restarts: print this shortly before the show."
+                                              if TUNNEL["mode"] == "quick" else ".")
+             if public_host() else "They open on the Obcell's LAN and tailnet.")
+    name = prod.get("name", pid)
+    head = (f'<div class="page-h"><div><div class="eyebrow">Crew links {status_pill(prod.get("status"))}</div><h1>{E_(name)}</h1>'
+            f'<p class="lead">Find your name and scan your code: your page has everything you need. {E_(where)}</p></div></div>')
+    top = topbar(f'<a href="../">Crew</a> / {E_(name)}', '<button type="button" class="sm" onclick="print()">Print</button>', home="/")
+    return 200, page(f'{name} · crew links', head + f'<div class="sheet">{"".join(one(p) for p in people) or "<p>Nobody added yet.</p>"}</div>', top=top)
 
 
 def admin_person(handler, pid_row, error=""):
     with db() as con:
         p = con.execute("SELECT * FROM people WHERE id=?", (pid_row,)).fetchone()
     if not p:
-        return 404, page("Not found", '<div class="panel">Not found. <a href="../">Back</a></div>')
+        return 404, page("Not found", '<div class="panel empty"><h1>Not found</h1><p><a href="../">Back to Crew</a></p></div>', True)
     if p["ingest"] in WHIP_INGESTS and ensure_invites(p["production_id"], only=p["id"]):
         with db() as con:
             p = con.execute("SELECT * FROM people WHERE id=?", (pid_row,)).fetchone()
@@ -937,21 +1480,22 @@ def admin_person(handler, pid_row, error=""):
     prod = ol_production(p["production_id"])
     ph = public_host()
     link = f"https://{ph or host}/crew/p/{p['token']}"
-    other = f'<div class="small muted">On the Obcell network or tailnet: <span class="mono">https://{E_(host)}/crew/p/{E_(p["token"])}</span></div>' if ph else ""
+    other = field("On the Obcell network or tailnet", f"https://{host}/crew/p/{p['token']}") if ph else ""
     where = ("Works from any network (Cloudflare Tunnel" + (", quick: the name changes when the tunnel restarts" if TUNNEL["mode"] == "quick" else "")
              + ")." if ph else "Works on the Obcell's network and the tailnet.")
     renew = (f'<form class="inline" method="post" action="../renew"><input type="hidden" name="id" value="{p["id"]}">'
              f'<button>Renew invite (7 days)</button></form>') if p["ingest"] in WHIP_INGESTS else ""
-    body = (f'<header><div class="small"><a href="../">← Crew</a></div><h1>{E_(p["name"])}</h1>'
-            f'<p class="muted" style="margin:4px 0 0">{E_(kind_txt(p))} on '
-            f'{E_((prod or {}).get("name", "?"))}{" · " + E_(p["mixer_input"]) if p["mixer_input"] else ""}</p></header>'
-            + (f'<div class="err">{E_(error)}</div>' if error else "")
-            + f'<section class="panel step"><h2>Personal page</h2><p style="margin:0">Send this link, or let them scan the code:</p>'
-              f'<div class="mono">{E_(link)}</div><div class="small muted">{E_(where)}</div>'
-              f'<div class="qr" role="img" aria-label="QR code for the personal page">{qr_svg(link)}</div>{other}'
-              f'<div>{renew}</div></section>'
-            + person_sections(host, p, prod, admin=True))
-    return 200, page(f'{p["name"]} · crew', body)
+    pname = (prod or {}).get("name", "?")
+    head = (f'<div class="page-h"><div><div class="eyebrow">{E_(pname)} {status_pill((prod or {}).get("status"))}</div>'
+            f'<h1>{E_(p["name"])}</h1><p class="lead">{E_(kind_txt(p))}{" · " + E_(p["mixer_input"]) if p["mixer_input"] else ""}'
+            f' · tracker ID {E_(p["tid"])}</p></div></div>')
+    share = card("Personal page", (
+        f'<div class="share-grid"><div class="qr" role="img" aria-label="QR code for the personal page">{qr_svg(link)}</div>'
+        f'<div class="stack">{field("Link to send", link)}<p class="small muted">{E_(where)} Send the link, or let them scan the code.</p>'
+        f'{other}<div class="row"><a class="btn" href="{E_(link)}" target="_blank" rel="noopener">Open their page ↗</a>{renew}</div></div></div>'))
+    body = head + (f'<div class="err">{E_(error)}</div>' if error else "") + share + person_sections(host, p, prod, admin=True)
+    top = topbar(f'<a href="../">Crew</a> / {E_(p["name"])}', '<a class="btn sm ghost" href="/">Portal</a>', home="/")
+    return 200, page(f'{p["name"]} · crew', body, top=top)
 
 
 # ---------------------------------------------------------------- talkback through the talk bridge
@@ -1095,6 +1639,9 @@ def state(host):
     with db() as con:
         people = con.execute("SELECT * FROM people ORDER BY production_id, role DESC, name").fetchall()
         links = {r[0]: (r[1], r[2]) for r in con.execute("SELECT production_id, intercom_id, owned FROM links")}
+        prog = {r["production_id"]: r for r in con.execute("SELECT * FROM program_out")}
+        sends = con.execute("SELECT * FROM senders ORDER BY id").fetchall()
+    sstatus = sender_status() if sends else {}
     icps = {str(i.get("productionId")): i.get("name") for i in ic_productions()}
     out = {"openlive_reachable": prods is not None, "tunnel": public_host() if TUNNEL else None,
            "tunnel_mode": TUNNEL["mode"] if TUNNEL else None, "intercom_productions": icps, "productions": []}
@@ -1103,13 +1650,43 @@ def state(host):
         pid = prod["_id"]
         known.add(pid)
         ic_id, owned = links.get(pid, (None, 0))
+        crew = [p for p in people if p["production_id"] == pid]
+        ci = checkin(prod, crew, ic_id or intercom_for(pid, prod))
+        live, row = prod.get("status") == "active", prog.get(pid)
         out["productions"].append({
             "id": pid, "name": prod.get("name"), "status": prod.get("status"),
             "intercom": {"id": str(ic_id), "name": icps.get(str(ic_id)), "made_here": bool(owned)} if ic_id else None,
-            "people": [person_json(p, host, prod.get("status") == "active") for p in people if p["production_id"] == pid]})
+            "people": [{**person_json(p, host, live), "checkin": {name: {"ok": st == "ok", "detail": detail} for name, st, detail in ci.get(p["id"], [])}}
+                       for p in crew],
+            "program_feed": {"srt_urls": program_urls(row), "on_air": live and udp_listening(row["port"])} if row else None,
+            "senders": [{"id": r["id"], "name": r["name"], "kind": r["kind"], "target": r["hint"], "on": bool(r["enabled"]),
+                         **({k: v for k, v in ((sstatus or {}).get(str(r["id"])) or {}).items() if k in ("state", "error", "kbps")} if live and r["enabled"] else {})}
+                        for r in sends if r["production_id"] == pid]})
     if prods is not None:
         out["people_without_production"] = [person_json(p, host) for p in people if p["production_id"] not in known]
     return out
+
+
+def summary():
+    """Counts for the Crew tile on the Homepage portal (GET /api/summary): no names, links or keys. Check-ins and senders
+    count the live productions only."""
+    prods = ol_productions()
+    if prods is None:
+        return {"live": "Open Live down", "checked_in": "–", "sending": "–"}
+    live = [p for p in prods if p.get("status") == "active"]
+    with db() as con:
+        people = con.execute("SELECT * FROM people").fetchall()
+        sends = con.execute("SELECT * FROM senders WHERE enabled=1").fetchall()
+    done = total = 0
+    for prod in live:
+        crew = [p for p in people if p["production_id"] == prod["_id"]]
+        ci = checkin(prod, crew, intercom_for(prod["_id"], prod))
+        total += len(crew)
+        done += sum(1 for p in crew if all(st == "ok" for _, st, _ in ci.get(p["id"], [])))
+    on = [r for r in sends if r["production_id"] in {p["_id"] for p in live}]
+    st = sender_status() if on else {}
+    sending = sum(1 for r in on if ((st or {}).get(str(r["id"])) or {}).get("state") == "sending")
+    return {"live": f"{len(live)} / {len(prods)}", "checked_in": f"{done} / {total}", "sending": f"{sending} / {len(on)}"}
 
 
 def run_action(action, form, host):
@@ -1142,6 +1719,22 @@ def run_action(action, form, host):
         return {}
     if action == "renew":
         renew_invite(int(form.get("id", "0")))
+        return {}
+    if action == "sender_add":
+        sid = add_sender(form.get("production", ""), form.get("kind", ""), form.get("name", ""), form, form.get("start") == "1")
+        return {"sender": sid}
+    if action == "sender_on":
+        if form.get("on") not in ("1", "0"):
+            raise ValueError('"on" is required: 1 (start) or 0 (stop)')
+        with db() as con:
+            if not con.execute("UPDATE senders SET enabled=? WHERE id=?", (int(form["on"]), int(form.get("id") or 0))).rowcount:
+                raise ApiError("sender not found")
+        senders_sync()
+        return {}
+    if action == "sender_delete":
+        with db() as con:
+            con.execute("DELETE FROM senders WHERE id=?", (int(form.get("id") or 0),))
+        senders_sync()
         return {}
     if action == "link":
         with db() as con:
@@ -1225,9 +1818,17 @@ class Handler(BaseHTTPRequestHandler):
             code, body = personal_page(self, m.group(1))
             return self.send(code, body)
         if not self.user():   # everything else is the dashboard: only via Caddy + Authelia
-            return self.send(403, page("Login required", '<div class="panel">Login required.</div>'))
+            return self.send(403, page("Login required", '<div class="panel empty"><h1>Login required</h1><p class="muted">Sign in through the Obcell portal first.</p></div>', True))
         if path == "/api/state":
             return self.send_json(200, state(host_of(self)))
+        if path == "/api/cells":
+            return self.send_json(200, cells())
+        if path == "/api/summary":
+            return self.send_json(200, summary())
+        m = re.fullmatch(r"/sheet/([A-Za-z0-9_-]{1,80})/?", path)
+        if m:
+            code, body = sheet_page(self, m.group(1))
+            return self.send(code, body)
         if path in ("/", ""):
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             return self.send(200, admin_page(self, qs.get("error", [""])[0], qs.get("notes", [""])[0]))
@@ -1236,7 +1837,7 @@ class Handler(BaseHTTPRequestHandler):
             err = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("error", [""])[0]
             code, body = admin_person(self, int(m.group(1)), err)
             return self.send(code, body)
-        self.send(404, page("Not found", '<div class="panel">Not found.</div>'))
+        self.send(404, page("Not found", '<div class="panel empty"><h1>Not found</h1><p class="muted">Nothing lives at this address.</p></div>', True))
 
     def do_POST(self):
         if self.talk("POST"):
@@ -1299,4 +1900,5 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     init_db()
     prune_talks()
+    threading.Thread(target=sync_loop, daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", int(C["port"])), Handler).serve_forever()

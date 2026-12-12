@@ -31,10 +31,16 @@ mobilkamera og gjest via WHIP, og opprydding. Kjør hele planen før en Obcell t
 | C10 | Stopp og start | Stop, så Go live igjen | Gjeste- og kameralenkene virker igjen (nye invitasjoner); intercom uendret |
 | C11 | Lang kjøring | La produksjonen stå live i 15 min **uten** Studio åpen, med kamera på | Produksjonen forblir active |
 | C12b | Brutte talk-økter | Åpne talkback på samme lenke, lukk fanen uten å legge på, tre ganger; vent 30 s; prøv igjen | Fjerde forsøk kobler til (ingen «too many open talk sessions») |
-| C12 | Avslutt | Crew → End | Borte fra Open Live, Intercom og crew; ingen talk-økter igjen på bridgen (`curl 127.0.0.1:9106/status`) |
-| C13 | Agent (MCP) | `quick_production`, `list_productions`, `end_production` fra en MCP-klient | Samme resultat som C1 og C12 |
+| C12 | Avslutt | Crew → End | Borte fra Open Live, Intercom og crew, også programfeeden (Open Live-output) og senderne; ingen talk-økter igjen på bridgen (`curl 127.0.0.1:9106/status`) eller sendere (`curl 127.0.0.1:9108/status`) |
+| C13 | Agent (MCP) | `quick_production`, `list_productions`, `set_sender`, `end_production` fra en MCP-klient | Samme resultat som C1 og C12; `list_productions` viser innsjekk og sendere, aldri strømnøkler |
+| C14 | Innsjekk | Send lenkene med «Copy all links» eller «QR sheet»; hver person åpner siden sin, starter kamera eller talkback og setter opp OwnTracks | Check-in-kolonnen blir grønn per person uten omlasting; produksjonen viser «n/m checked in»; `obcell crew` viser det samme |
+| C15 | Programfeed (pull) | Go live; åpne URL-en under Signal out → «Pull the program feed» i VLC eller ffplay på LAN/tailnet, to mottakere samtidig | Bilde og lyd hos begge (H.264 1280×720, 30 fps, AAC) |
+| C16 | Sender til YouTube | Signal out → YouTube, lim inn strømnøkkelen, Start | «sending» i panelet; strømmen vises i YouTube Studio innen ~30 s |
+| C17 | Sender til SRT og RTMP | Signal out → «SRT receiver» og «RTMP(S) server» mot hver sin mottaker | «sending»; mottakerne får bilde og lyd |
+| C18 | Mottaker faller ut | Mens C16/C17 går: stopp én mottaker (avslutt strømmen i YouTube eller OBS) | Bare den senderen viser «retrying» og kobler seg på igjen når mottakeren er tilbake; produksjonen, programfeeden og de andre senderne går uforstyrret |
+| C19 | Stopp og start med sendere | Stop og Go live, fra crew og fra Studio | Senderne stopper og starter igjen av seg selv innen ~10 s |
 
-Godkjent når alle tilfellene består på både LAN/tailnet og via tunnelen der det er relevant (C5, C6, C7).
+Godkjent når alle tilfellene består på både LAN/tailnet og via tunnelen der det er relevant (C5, C6, C7, C14).
 
 ## Resultat 2026-12-04 (dev-boksen, automatisert med headless Chrome, falskt kamera og falsk mikrofon)
 
@@ -78,6 +84,49 @@ Ikke testet automatisk: lyd faktisk hørbar hos mottaker (krever mennesker), SRT
 | F4: `POST /api/live` uten `on` | ✅ 400 med forklaring; produksjonen fortsatt active |
 | Program-WHEP | ✅ Frames teller jevnt |
 
+## Produsentens arbeidsflyt (gjennomgang 2026-12-12)
+
+Fra produsenten setter seg ved terminalen til alt er meldt inn, uten radiodelen:
+
+1. **Crew → Quick production:** navn, linjer og roster i ett skjema; produksjonen er live etter ~8 s, med programfeed.
+2. **Send lenkene:** «Copy all links» (én linje per person, til en gruppechat) eller «QR sheet» (alle kodene på én side, på
+   skjerm eller papir). Med tunnelen virker lenkene fra hvilket som helst nett.
+3. **Crew melder seg på:** mobilkamera og gjest via tunnelen (WHIP), talkback via tunnelen (talk-bridgen) eller Intercom-appen
+   på LAN/tailnet, OwnTracks via tunnelen.
+4. **Følg innsjekken:** Check-in-kolonnen (side, feed, intercom, kart) og «n/m checked in»; i et skall `obcell crew`.
+5. **Signal out:** hent programfeeden over SRT, eller start sendere (YouTube, RTMP(S), SRT push), også mens det er live.
+6. **End:** alt ryddes, også programfeed og sendere.
+
+### Resultat 2026-12-12 (dev-boksen, `zz-producer-walk`: mobilkamera, gjest, regissør, lyd)
+
+| ID | Resultat | Merknad |
+|---|---|---|
+| C1 | ✅ | active etter ~8 s, programfeed på SRT :9010 |
+| C4 | ✅ | Lyd (Tor Lie) i Intercom-appen over tailnet, én gang per linje (F1 holder) |
+| C5 | ✅ | Regissør og kameraoperatør via tunnelen: `connected`, `talking: true` |
+| C6, C7 | ✅ | Mobilkamera og gjest via tunnelen, «ON AIR» stabilt |
+| OwnTracks | ✅ | Posisjon postet via tunnelen kommer på kartet; feil token gir 404 |
+| C14 | ✅ | 4/4 innsjekket: alle sider åpnet, begge feeds, tre på Intercom (to via talk-bridgen, én direkte), fire på kartet |
+| C15 | ✅ | To mottakere samtidig, 30 fps hver; keyframe hvert 2. s (godt nok for YouTube) |
+| C16 | – | Ikke kjørt (krever en ekte YouTube-nøkkel); samme vei er testet med RTMP mot en lokal mottaker |
+| C17 | ✅ | RTMP mot lokal ffmpeg-mottaker og SRT push mot lokal mottaker, begge «sending» |
+| C18 | ✅ | RTMP-mottakeren drept midt i: den senderen fikk «Broken pipe», prøvde igjen og sendte igjen; SRT push uten avbrudd; 0 pipeline-feil i Strom; produksjonen active |
+| C19 | ✅ | Stopp fra Open Live-API-et (som Studio): senderne stoppet innen 10 s; Go live: tilbake |
+| C12 | ✅ | Open Live 404, ingen outputs, ingen sendere, `talks` og crew-tabellene tomme |
+| Offentlig | ✅ | `/crew/sheet/…`, `/crew/api/cells`, `/crew/api/state` og POST-ene gir 404 via tunnelen; senders-API-et svarer bare på 127.0.0.1 |
+
+### Funn fra gjennomgangen
+
+| # | Alvor | Funn | Status |
+|---|---|---|---|
+| F8 | **Høy** | Strom sin RTMP-output (Open Live-output av typen rtmp) stopper **hele** pipelinen når plattformen kobler fra: program, multiview og alle andre outputs stopper, mens Open Live fortsatt sier active | **Unngått:** senders-containeren (én ffmpeg per mål) henter programfeeden; Open Live sine RTMP-outputs brukes ikke. Kandidat til oppstrømsrapport |
+| F9 | **Høy** | Open Live v0.8.0 gir Strom SRT-outputens passphrase kryptert; Strom avviser flowen, og produksjonen går ikke live i det hele tatt | **Fikset:** backport av oppstrøms v0.9.0-fiks (`open-live-srt-output-decrypt.patch`) |
+| F10 | Middels | Produsenten så ikke hvem som hadde meldt seg: side åpnet, feed, intercom, kart | **Fikset:** innsjekk på dashbordet, i `obcell crew` og i `list_productions` |
+| F11 | Middels | Ingen vei ut av boksen med signalet fra dashbordet | **Fikset:** programfeed (SRT pull) og sendere (YouTube, RTMP(S), SRT push) |
+| F12 | Lav | Lenkene måtte sendes én og én («Page & QR») | **Fikset:** «Copy all links» og «QR sheet» |
+| F13 | Lav | Dashbordet var bredere enn en mobilskjerm (402 px på 390) | **Fikset:** tabeller ruller inne i panelet |
+| F14 | Lav | En output lagt til mens produksjonen er live, blir først med ved neste Go live (Open Live) | Dokumentert; panelet sier «Stop, then Go live». Programfeeden legges til før aktivering |
+
 ## Verktøy
 
 `tests/browser/` kjører Playwright med Google Chrome (H.264) og falskt kamera og falsk mikrofon i Docker, med
@@ -92,3 +141,14 @@ curl -s 127.0.0.1:9106/status                                                  #
 ```
 
 Når containeren ikke finner tailnet-navnet: `ADD_HOST=<navn>:<tailnet-IP> tests/browser/run.sh …`.
+
+Programfeed og sendere (C15–C19):
+
+```bash
+obcell crew                                                                    # innsjekk, programfeed og sendere
+curl -s 127.0.0.1:9108/status                                                  # sendernes tilstand (uten URL-er)
+sudo docker run --rm --network host --entrypoint ffprobe openlive-rtmps-relay -v error \
+  -show_entries stream=codec_name,width,height,r_frame_rate 'srt://127.0.0.1:<port>?mode=caller&passphrase=<passphrase>'
+```
+
+Et svart program (ingen kamera klippet inn) gir bare noen titalls kb/s; det er normalt.

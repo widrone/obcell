@@ -54,7 +54,8 @@ One Authelia login covers everything except Intercom guests.
 | On-air control + unit-state metrics | source `~/monitoring/{{ control_unit }}/control.py`, installed copy `/opt/{{ control_unit }}/` (user `{{ control_user }}`, may only start/stop {{ gnb_unit }}) |
 | Open5GS | `/etc/open5gs/*.yaml`, subscribers in MongoDB (host, port 27017) |
 {% if crew_enabled %}
-| Crew onboarding + quick productions | `/opt/{{ crew_unit }}/crew.py` (service `{{ crew_unit }}`, 127.0.0.1:{{ crew_port }}), people and links in `/var/lib/{{ crew_unit }}/crew.db` (mode 600: SRT passphrases, invite tokens) |
+| Crew onboarding + quick productions | `/opt/{{ crew_unit }}/crew.py` (service `{{ crew_unit }}`, 127.0.0.1:{{ crew_port }}), people and links in `/var/lib/{{ crew_unit }}/crew.db` (mode 600: SRT passphrases, invite tokens, sender stream keys) |
+| Senders (program feed out: YouTube, RTMP, SRT) | `~/openlive/senders/senders.py` (service `senders` in `~/openlive/compose.yml`, 127.0.0.1:{{ senders_port }}), driven by crew; keeps nothing on disk |
 {% endif %}
 {% if talk_bridge_enabled %}
 | Talk bridge (crew talkback from any network) | `~/intercom/talk-bridge/talk_bridge.py` (service `talk-bridge` in `~/intercom/compose.yml`, 127.0.0.1:{{ talk_bridge_port }}) |
@@ -81,7 +82,7 @@ CPU layout: not pinned (`cpu_pinning: false`); the gNB and the containers share 
 
 ## Common procedures
 
-**Health check:** `obcell status`. Homepage's *Obcell health* tile shows firing alerts and services that are down. Click it for Grafana's alert list. The rules are in `prometheus/rules/obcell.yml`; nothing is sent to phones yet.
+**Health check:** `obcell status`. Homepage's *Grafana* tile shows firing alerts and services that are down; Grafana's alert list is under Alerting. The rules are in `prometheus/rules/obcell.yml`; nothing is sent to phones yet.
 
 **Cell on/off:** use the Homepage *{{ cell_label }} on-air control* tile, or `obcell onair` / `obcell offair`.
 {% if crew_enabled %}
@@ -91,11 +92,25 @@ CPU layout: not pinned (`cpu_pinning: false`); the gNB and the containers share 
    `Name, guest` · `Name, camera` (SRT encoder) · `Name, camera phone` (browser) · `Name, director` (any other word = production staff
    with that position). An optional third field sets the two-letter OwnTracks tracker ID.
 2. *Create production* makes the Open Live production, an Intercom production with those lines, everyone's personal page, and goes live.
-3. Send each person their link (*Page & QR*). Guests get the join button; camera operators their SRT address or camera page plus
-   the Intercom lines; staff the Intercom lines and a Studio link. Everyone gets the OwnTracks setup.
-4. Switching and graphics are in Open Live Studio (*Studio* button). *Stop* / *Go live* toggle the production from the dashboard.
-5. *End* removes everyone (their links die), deletes the Open Live production, and deletes the Intercom production if the
-   dashboard made it.
+3. Send everyone their link: *Copy all links* (one line per person, for a group chat), *QR sheet* (every code on one page, to
+   show on a screen or print), or one person's *Page & QR*. Guests get the join button; camera operators their SRT address or
+   camera page plus the Intercom lines; staff the Intercom lines and a Studio link. Everyone gets the OwnTracks setup.
+4. Watch the **Check-in** column fill in: *page* (opened their link), *feed* (browser or phone camera, guest: video arriving),
+   *intercom* (on a line, in the web app or by talkback), *map* (OwnTracks position in the last 30 min). The production shows
+   *n/m checked in*; the cells refresh by themselves. SRT and encoder feeds show in Studio, not here. In a shell: `obcell crew`.
+5. Switching and graphics are in Open Live Studio (*Studio* button). *Stop* / *Go live* toggle the production from the dashboard.
+6. *End* removes everyone (their links die), deletes the Open Live production, its program feed and senders, and the Intercom
+   production if the dashboard made it.
+
+**Get the signal out (Signal out, under each production):**
+- Every production goes live with a **program feed**: an SRT listener on its own port from {{ crew_srt_ports | join('–') }}. Pull it on the
+  LAN or tailnet (VLC, ffplay, OBS Media Source, vMix: SRT caller, 200 ms) with the URL under *Pull the program feed*; several
+  receivers can pull at once. A production that was live before this existed gets it at its next *Go live*.
+- **Senders** push copies of it: *YouTube* (paste the stream key from YouTube Studio), *RTMP(S) server* (server URL and key), or
+  *SRT receiver* (push to `srt://host:port`, optional passphrase). Start and stop them any time, also while live; each retries by
+  itself, and one that fails never touches the show. Keys stay in crew's database and are never shown again.
+- Don't use Open Live's own RTMP output in Studio: when the platform drops the connection, Strom stops the whole production.
+- Status: the pills on the dashboard, `obcell crew`, or `curl -s 127.0.0.1:{{ senders_port }}/status`; logs: `obcell logs senders`.
 
 Go live from the name the guests will use: the LAN IP counts as `{{ obcell_mdns_name }}` (see *Open Live guest links* below).
 {% endif %}

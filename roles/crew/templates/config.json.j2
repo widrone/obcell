@@ -20,6 +20,8 @@
   "tunnel": ({"mode": tunnel_mode, "hostname": tunnel_hostname, "metrics": "http://127.0.0.1:" ~ tunnel_metrics_port}
              if tunnel_enabled | bool else none),
   "talk_bridge": (("http://127.0.0.1:" ~ talk_bridge_port) if talk_bridge_enabled | bool else none),
+  "senders": "http://127.0.0.1:" ~ senders_port,
+  "owntracks_api": (("http://127.0.0.1:" ~ owntracks_recorder_port ~ "/api/0") if owntracks_enabled | bool else none),
   "turn": ({"key_id": cloudflare_turn_key_id, "api_token": cloudflare_turn_api_token, "ttl": tunnel_turn_ttl}
            if cloudflare_turn_key_id and cloudflare_turn_api_token else none)
 } | to_nice_json }}

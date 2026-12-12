@@ -86,13 +86,22 @@
     owner: "{{ obcell_user }}"
     group: "{{ obcell_user }}"
     force: false
-  loop: [custom.css, docker.yaml, kubernetes.yaml]
+  loop: [docker.yaml, kubernetes.yaml]
 
 - name: Homepage links follow the name the page was opened on
   tags: [homepage, frontdoor]
   ansible.builtin.template:
     src: homepage/custom.js.j2
     dest: "{{ obcell_home }}/monitoring/homepage/custom.js"
+    owner: "{{ obcell_user }}"
+    group: "{{ obcell_user }}"
+    mode: "0664"
+
+- name: Homepage look (the crew pages' palette and cards)
+  tags: [homepage]
+  ansible.builtin.template:
+    src: homepage/custom.css.j2
+    dest: "{{ obcell_home }}/monitoring/homepage/custom.css"
     owner: "{{ obcell_user }}"
     group: "{{ obcell_user }}"
     mode: "0664"

@@ -120,6 +120,17 @@
         url: "http://127.0.0.1:{{ talk_bridge_port }}/health"
       when: talk_bridge_enabled | bool
 
+    - name: Senders answer (program feed out to YouTube, RTMP, SRT; crew's Signal out panel)
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ senders_port }}/health"
+      when: crew_enabled | bool
+
+    - name: Crew's QR sheet needs the operator login
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ crew_port }}/sheet/x"
+        status_code: [403]
+      when: crew_enabled | bool
+
     - name: Cloudflare Tunnel running
       ansible.builtin.command: systemctl is-active {{ tunnel_unit }}
       changed_when: false

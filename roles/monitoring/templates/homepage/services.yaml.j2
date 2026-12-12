@@ -1,45 +1,49 @@
 # Links use {{ ('the Tailscale name ' ~ obcell_link_host ~ ' (works on the tailnet)') if obcell_tailnet_name else ('the LAN name ' ~ obcell_link_host) }}; status checks and figures are read server-side on this host.
+# One tile per page: a page's figures go on its own tile, never on a second tile with the same link.
 - Production:
 {% if crew_enabled %}
     - Crew:
         icon: mdi-account-group
-        description: Start a production in one step · guests, camera operators and staff each get a page with their feed, talkback and location
+        description: Start a show · crew pages, check-in, signal out
         href: https://{{ obcell_link_host }}/crew/
         siteMonitor: http://127.0.0.1:{{ crew_port }}/health
+        widget:
+          # counts only (crew's /api/summary); check-ins and senders of the live productions
+          type: customapi
+          url: http://127.0.0.1:{{ crew_port }}/api/summary
+          refreshInterval: 10000
+          headers:
+            Remote-User: homepage
+          mappings:
+            - field: live
+              label: Live
+            - field: checked_in
+              label: Checked in
+            - field: sending
+              label: Sending
 {% endif %}
     - Open Live Studio:
         icon: mdi-video-switch
-        description: Vision mixer, guests (WHIP) and graphics · runs by default (≈1% CPU idle)
+        description: Vision mixer, feeds, graphics and the program monitor
         href: https://{{ obcell_link_host }}:7443/
         siteMonitor: http://127.0.0.1:8081
     - Open Intercom:
         icon: mdi-headset
-        description: Crew intercom · guests can join without login
+        description: Talk lines for the crew
         href: https://{{ obcell_link_host }}:8443
         siteMonitor: http://127.0.0.1:8082
 {% if owntracks_enabled %}
-    - OwnTracks:
+    - Crew map:
         icon: mdi-map-marker-radius
-        description: Where the crew's phones are (OwnTracks app) · live map, tracks and table
+        description: Where the crew's phones are (OwnTracks) · map, tracks and table
         href: https://{{ obcell_link_host }}:{{ owntracks_https_port }}/
         siteMonitor: http://127.0.0.1:{{ owntracks_recorder_port }}/
-    - Add a phone to OwnTracks:
-        icon: mdi-qrcode
-        description: Setup page with the QR code · no login, show it to the crew
-        href: https://{{ obcell_link_host }}:{{ owntracks_https_port }}/join/
-{% endif %}
-{% if tunnel_enabled %}
-    - Crew from any network:
-        icon: mdi-earth
-        description: Cloudflare Tunnel ({{ tunnel_mode }}) · crew pages, guest joins, encoders and talkback without Tailscale · the public link is on the Crew page
-        href: https://{{ obcell_link_host }}/crew/
-        siteMonitor: http://127.0.0.1:{{ tunnel_metrics_port }}/ready
 {% endif %}
 
 - Radio and cell:
     - gNB {{ cell_label }} ({{ cell_freq_label ~ ' MHz' }}):
         icon: mdi-radio-tower
-        description: OCUDU gNB on the {{ sdr.short }} · systemd unit {{ gnb_unit }}
+        description: OCUDU gNB on the {{ sdr.short }} · cell dashboard
         href: https://{{ obcell_link_host }}:3443/d/eejyoivnn239cc
         widget:
           type: prometheusmetric
@@ -56,7 +60,7 @@
               query: sum(sdr_devices{kind="{{ sdr.usb_kind }}"}) or vector(0)
 {% endif %}
     - {{ cell_label }} on-air control:
-        icon: mdi-radio-tower
+        icon: mdi-power
         description: Start / stop the {{ cell_label }} cell ({{ cell_freq_label ~ ' MHz' }})
         widget:
           type: iframe
@@ -66,7 +70,7 @@
           allowScrolling: "no"
     - Open5GS core:
         icon: mdi-server-network
-        description: 4G EPC + 5G core · subscribers and SIMs in the WebUI
+        description: 4G EPC + 5G core · subscribers and SIMs
         href: https://{{ obcell_link_host }}:{{ open5gs_webui_https_port }}
         siteMonitor: http://127.0.0.1:{{ open5gs_webui_port }}
         widget:
@@ -77,32 +81,15 @@
             - label: Core NFs up
               query: sum(up{job="open5gs"})
               format: {type: text, suffix: " / 7"}
-            - label: 4G cells
-              query: sum(enb{nf="mme"}) or vector(0)
             - label: 4G phones
               query: sum(enb_ue{nf="mme"}) or vector(0)
             - label: Data sessions
               query: sum(fivegs_upffunction_upf_sessionnbr{nf="upf"}) or vector(0)
-    - Phone traffic:
-        icon: mdi-cellphone-wireless
-        description: All 4G/5G phone data on ogstun (ntopng)
-        href: https://{{ obcell_link_host }}:4443
-        widget:
-          type: prometheusmetric
-          url: http://127.0.0.1:9095
-          refreshInterval: 10000
-          metrics:
-            - label: Phones with traffic
-              query: sum(ntopng_phone_hosts) or vector(0)
-            - label: Throughput
-              query: sum(ntopng_interface_throughput_bps{ifname="ogstun"}) or vector(0)
-              format: {type: bitrate}
-            - label: Flows
-              query: sum(ntopng_interface_flows{ifname="ogstun"}) or vector(0)
-    - RTL-SDR receiver:
-        icon: mdi-antenna
-        description: RTL2832U + R820T dongle · ~24 MHz-1.7 GHz (not {{ cell_label }}) · opened by OpenWebRX
+    - Spectrum:
+        icon: mdi-sine-wave
+        description: OpenWebRX+ on the RTL-SDR dongle · RF checks
         href: https://{{ obcell_link_host }}:6443
+        siteMonitor: http://127.0.0.1:8073
         widget:
           type: prometheusmetric
           url: http://127.0.0.1:9095
@@ -112,16 +99,9 @@
               query: sum(sdr_devices{kind="rtlsdr"}) or vector(0)
             - label: Listeners
               query: sum(openwebrx_users) or vector(0)
-            - label: Receiver up
-              query: max(up{job="openwebrx"}) or vector(0)
-    - OpenWebRX+ spectrum:
-        icon: mdi-sine-wave
-        description: Web SDR waterfall for an RTL-SDR (RF/interference check)
-        href: https://{{ obcell_link_host }}:6443
-        siteMonitor: http://127.0.0.1:8073
     - Radio into Intercom:
-        icon: mdi-radio-tower
-        description: Whatever OpenWebRX is tuned to, in every Intercom line named "Radio"
+        icon: mdi-radio
+        description: The tuned audio in the Intercom "Radio" lines
         widget:
           type: iframe
           name: radiofeed
@@ -130,10 +110,11 @@
           allowScrolling: "no"
 
 - Monitoring:
-    - Obcell health:
-        icon: mdi-heart-pulse
-        description: Service probes and alert rules (Prometheus) · click for the alert list
-        href: https://{{ obcell_link_host }}:3443/alerting/list
+    - Grafana:
+        icon: grafana.png
+        description: Dashboards and alerts for the core, radio, traffic and host
+        href: https://{{ obcell_link_host }}:3443
+        siteMonitor: http://127.0.0.1:3300/api/health
         widget:
           type: prometheusmetric
           url: http://127.0.0.1:9095
@@ -146,28 +127,22 @@
             - label: TLS cert days
               query: floor(min(probe_ssl_earliest_cert_expiry{service="{{ 'front-door-tailnet' if obcell_tailnet_name else 'front-door-lan' }}"} - time()) / 86400)
               format: {type: number, suffix: " d"}
-    - Grafana:
-        icon: grafana.png
-        description: Core, radio, traffic and host dashboards
-        href: https://{{ obcell_link_host }}:3443
-        siteMonitor: http://127.0.0.1:3300/api/health
-    - ntopng:
+    - Network traffic:
         icon: mdi-lan
-        description: Per-host traffic on phones (ogstun) and LAN ({{ obcell_lan_iface }})
+        description: ntopng · per-host traffic of the phones (ogstun) and the LAN ({{ obcell_lan_iface }})
         href: https://{{ obcell_link_host }}:4443
         widget:
           type: prometheusmetric
           url: http://127.0.0.1:9095
           refreshInterval: 10000
           metrics:
-            - label: LAN throughput
+            - label: Phones online
+              query: sum(ntopng_phone_hosts) or vector(0)
+            - label: Phone traffic
+              query: sum(ntopng_interface_throughput_bps{ifname="ogstun"}) or vector(0)
+              format: {type: bitrate}
+            - label: LAN traffic
               query: sum(ntopng_interface_throughput_bps{ifname="{{ obcell_lan_iface }}"}) or vector(0)
               format: {type: bitrate}
             - label: Alerted flows
               query: sum(ntopng_interface_alerted_flows) or vector(0)
-    - Prometheus targets:
-        icon: prometheus.png
-        description: Metric sources (Open5GS, host, ntopng, SDR, service probes)
-        widget:
-          type: prometheus
-          url: http://127.0.0.1:9095
