@@ -129,6 +129,10 @@ usb2_roothub_no_autosuspend: false              # quirk for xHCI controllers who
 
 # ------------------------------------------------------------------ web stacks
 openlive_enabled: true
+# Open Live ends a production that nobody has open in Studio after this long (its idle watchdog; upstream
+# default 300 s). Crew productions run with nobody in Studio (cameras, guests, talkback), and End is explicit,
+# so the Obcell allows a long show. docs/testplan-crew.md, F2.
+openlive_idle_timeout_sec: 43200                # 12 h
 intercom_enabled: true
 monitoring_enabled: true
 owntracks_enabled: true                         # needs openlive_enabled (Caddy is its front door)

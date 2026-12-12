@@ -163,6 +163,11 @@ ansible-playbook site.yml --limit obcell -e openlive_rebuild=true   # force an i
   service reads the current name from cloudflared's `/quicktunnel` metrics endpoint.
 - **Strom's guest DTLS fails with the aiortc test client**, on the LAN as well. That's test-client
   interop, not the tunnel: test encoders with real OBS or Larix.
+- **Playwright's Chromium has no H.264.** Strom ends a WHIP session after 10 s without usable video
+  ("nothing arriving from the publisher"), so camera and guest tests need Google Chrome
+  (`channel="chrome"`); `docs/testplan-crew.md` has the tooling.
+- **Open Live ends productions nobody has open in Studio** after `IDLE_TIMEOUT_SEC` (upstream 300 s).
+  Crew shows run without Studio; the Obcell sets `openlive_idle_timeout_sec` (12 h).
 - **HTTP/1.1 services behind Caddy must read the request body before answering,** even a 401. Caddy reuses
   its upstream connections, and an unread body is parsed as the next request ("Bad request syntax"). The
   stdlib services that use HTTP/1.0 close each connection, so they're safe.

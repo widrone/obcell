@@ -18,10 +18,12 @@
     dest: "{{ obcell_home }}/intercom/{{ src_repo.dir }}"
     version: "{{ src_repo.version }}"
     owner: "{{ obcell_user }}"
-    patches: []
+    patches: "{{ src_repo.patches | map('regex_replace', '^', role_path ~ '/files/patches/') | list }}"
   loop:
-    - {repo: "https://github.com/Eyevinn/intercom-manager", dir: intercom-manager, version: 5faf97e79330bddb2a30d6083cf98f8a19b9cac3}
-    - {repo: "https://github.com/Eyevinn/intercom-frontend", dir: intercom-frontend, version: 1009edc604234804373843f378e87c1dc4b90676}
+    - {repo: "https://github.com/Eyevinn/intercom-manager", dir: intercom-manager, version: 5faf97e79330bddb2a30d6083cf98f8a19b9cac3, patches: []}
+    # no-double-join: a first visit to a line link (no stored name) joined the line twice (docs/testplan-crew.md, F1)
+    - {repo: "https://github.com/Eyevinn/intercom-frontend", dir: intercom-frontend, version: 1009edc604234804373843f378e87c1dc4b90676,
+       patches: [intercom-frontend-no-double-join.patch]}
   loop_control:
     loop_var: src_repo
     label: "{{ src_repo.dir }}"

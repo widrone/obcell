@@ -64,6 +64,8 @@ class TalkRevocation(unittest.TestCase):
                     self.on_create()
                 return {"id": f"s{self.n}", "sdp": "v=0"}
             if base == crew.TALK and method == "GET":
+                if self.bridge_live is None:
+                    raise crew.ApiError("bridge down")
                 return {"sessions": [{"id": sid} for sid in self.bridge_live]}
             return None
         crew.api = fake_api
@@ -109,6 +111,21 @@ class TalkRevocation(unittest.TestCase):
         crew.delete_person(self.pid)
         self.assertEqual(self.closed(), ["/sessions/s1"])
 
+    def test_dead_sessions_dont_block_the_link(self):
+        # three tabs closed without hanging up: the bridge ended them, so a fourth call must still work (F3)
+        for _ in range(3):
+            self.assertEqual(self.start()[0], 201)
+        self.bridge_live = []
+        self.assertEqual(self.start()[0], 201)
+        with crew.db() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM talks").fetchone()[0], 1)
+
+    def test_limit_holds_if_the_bridge_cant_be_asked(self):
+        for _ in range(3):
+            self.assertEqual(self.start()[0], 201)
+        self.bridge_live = None   # GET /status fails
+        self.assertEqual(self.start()[0], 429)
+
     def test_prune_forgets_sessions_the_bridge_lost(self):
         self.assertEqual(self.start()[0], 201)
         crew.prune_talks()   # the bridge restarted and has none
@@ -118,6 +135,7 @@ class TalkRevocation(unittest.TestCase):
     def test_limit_and_stop(self):
         for _ in range(3):
             self.assertEqual(self.start()[0], 201)
+        self.bridge_live = ["s1", "s2", "s3"]   # all three really open on the bridge
         self.assertEqual(self.start()[0], 429)
         self.assertEqual(crew.talk_stop("other", "s1")[0], 404)
         self.assertEqual(crew.talk_stop("tok", "s1")[0], 200)
@@ -158,6 +176,23 @@ class Helpers(unittest.TestCase):
     def test_initials(self):
         self.assertEqual(crew.initials("Kari Nordmann"), "KN")
         self.assertEqual(crew.initials("ola"), "OL")
+
+class LiveNeedsOn(unittest.TestCase):
+    """POST /api/live without "on" used to stop the production (testplan F4)."""
+    def test_on_is_required(self):
+        calls = []
+        saved = crew.set_live
+        crew.set_live = lambda pid, on, host: calls.append(on)
+        try:
+            for form in ({"production": "p"}, {"production": "p", "live": "1"}, {"production": "p", "on": "yes"}):
+                with self.assertRaises(ValueError):
+                    crew.run_action("live", form, "h")
+            crew.run_action("live", {"production": "p", "on": "1"}, "h")
+            crew.run_action("live", {"production": "p", "on": "0"}, "h")
+        finally:
+            crew.set_live = saved
+        self.assertEqual(calls, [True, False])
+
 
 class ReferrerPolicy(unittest.TestCase):
     """no-referrer makes browsers send "Origin: null" on POSTs, which the Origin checks refuse (every dashboard form

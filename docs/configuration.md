@@ -36,6 +36,7 @@ probes, the gNB YAML, the systemd units, the CPU fences and the dashboards.
 | `rtlsdr_enabled` | RTL-SDR for OpenWebRX (driver blacklist, receiver profiles) | on |
 | `usb2_roothub_no_autosuspend` | xHCI quirk (the reference NUC) | off |
 | `openlive_enabled`, `intercom_enabled`, `monitoring_enabled` | skip whole stacks | on |
+| `openlive_idle_timeout_sec` | Open Live ends a production after this long with nobody in Studio (upstream default 300 s); crew shows run without Studio, so the Obcell allows 12 h | `43200` |
 | `owntracks_enabled` | OwnTracks Recorder (where the crew's phones are), with a phone setup page | on |
 | `owntracks_funnel` | also put the post URL, and only that, on the public internet through Tailscale Funnel | off |
 | `owntracks_app_server` | the address in the setup QR code | the Funnel address, else the tailnet name, else the LAN IP |
@@ -72,7 +73,8 @@ profiles are seeded on a fresh install.
 
 - **Container images:** by digest in the compose templates.
 - **Sources:** OCUDU `077b0808ab`, Open Live and Studio `v0.8.0` (+ local patches),
-  intercom-manager `5faf97e`, intercom-frontend `1009edc`, srsRAN_4G `release_23_11`, the
+  intercom-manager `5faf97e`, intercom-frontend `1009edc` (+ a local patch: a first visit to a line link no
+  longer joins the line twice), srsRAN_4G `release_23_11`, the
   Open5GS WebUI `v2.8.0` with three later upstream fixes (`open5gs_webui_patches`: account
   roles checked on the server, `.env` readable by its owner only).
 - **Packages:**

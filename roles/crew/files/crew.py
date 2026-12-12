@@ -979,8 +979,9 @@ def talk_start(token, body):
     sdp = body.get("sdp")
     if not isinstance(sdp, str) or not sdp.startswith("v=0") or len(sdp) > 65536:
         return 400, {"error": "bad offer"}
-    with TALK_LOCK, db() as con:
-        if con.execute("SELECT COUNT(*) FROM talks WHERE token=?", (token,)).fetchone()[0] >= 3:
+    if talk_count(token) >= 3:
+        forget_dead_talks(token)
+        if talk_count(token) >= 3:
             return 429, {"error": "too many open talk sessions on this link"}
     try:
         r = api(TALK, "POST", "/sessions", {"production": str(icp["productionId"]), "line": line, "name": p["name"],
@@ -999,6 +1000,24 @@ def talk_start(token, body):
         return 404, {"error": "no talkback for this link"}
     print(f"{time.strftime('%F %T')} talk {p['name']} line {line} ({r['id']})", flush=True)
     return 201, {"id": r["id"], "sdp": r["sdp"]}
+
+
+def talk_count(token):
+    with TALK_LOCK, db() as con:
+        return con.execute("SELECT COUNT(*) FROM talks WHERE token=?", (token,)).fetchone()[0]
+
+
+def forget_dead_talks(token):
+    """Drop this link's sessions that the bridge no longer has: a closed tab or a lost phone never says goodbye,
+    the bridge ends those itself after ~30 s, and they must not count against the limit (testplan F3).
+    Keeps everything if the bridge can't be asked."""
+    try:
+        live = {x["id"] for x in api(TALK, "GET", "/status").get("sessions", [])}
+    except (ApiError, KeyError, TypeError, AttributeError):
+        return
+    with TALK_LOCK, db() as con:
+        rows = [r[0] for r in con.execute("SELECT sid FROM talks WHERE token=?", (token,))]
+        con.executemany("DELETE FROM talks WHERE sid=?", [(sid,) for sid in rows if sid not in live])
 
 
 def close_talk(sid):
@@ -1106,6 +1125,9 @@ def run_action(action, form, host):
                                       form.get("golive") == "1", host)
         return {"production": pid, "notes": notes}
     if action == "live":
+        # "on" must be explicit: a missing or misspelt field must not quietly stop a running show (testplan F4)
+        if form.get("on") not in ("1", "0"):
+            raise ValueError('"on" is required: 1 (go live) or 0 (stop)')
         set_live(form.get("production", ""), form.get("on") == "1", host)
         return {}
     if action == "end":

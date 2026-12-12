@@ -1,0 +1,40 @@
+diff --git a/src/pages/calls-page/calls-page.tsx b/src/pages/calls-page/calls-page.tsx
+index 4b17e08..e80a44b 100644
+--- a/src/pages/calls-page/calls-page.tsx
++++ b/src/pages/calls-page/calls-page.tsx
+@@ -165,6 +165,9 @@ export const CallsPage = () => {
+   const [shareModalOpen, setShareModalOpen] = useState(false);
+   const { initiateProductionCall } = useInitiateProductionCall({ dispatch });
+   const autoJoinTriggeredRef = useRef(false);
++  // The line the Join form joins on a first visit (no stored username). Saving the username re-runs the
++  // auto-join below before the form's call is in `calls`, which joined that line a second time.
++  const formJoinKeyRef = useRef<string | null>(null);
+   const pendingProgramKeysRef = useRef<Set<string>>(new Set());
+   const pendingVideoKeysRef = useRef<Set<string>>(new Set());
+ 
+@@ -349,6 +352,17 @@ export const CallsPage = () => {
+   usePreventPullToRefresh();
+   useWakeLock(!isEmpty);
+ 
++  useEffect(() => {
++    if (
++      isEmpty &&
++      pendingCallRefs.length > 0 &&
++      userSettings?.username !== undefined &&
++      !userSettings.username
++    ) {
++      formJoinKeyRef.current = `${pendingCallRefs[0].productionId}:${pendingCallRefs[0].lineId}`;
++    }
++  }, [isEmpty, pendingCallRefs, userSettings]);
++
+   useEffect(() => {
+     if (validatedCallRefs === null) return;
+     if (autoJoinTriggeredRef.current) return;
+@@ -366,6 +380,7 @@ export const CallsPage = () => {
+         .filter(Boolean)
+         .map((o) => `${o!.productionId}:${o!.lineId}`)
+     );
++    if (formJoinKeyRef.current) existingKeys.add(formJoinKeyRef.current);
+ 
+     validatedCallRefs
+       .filter(
